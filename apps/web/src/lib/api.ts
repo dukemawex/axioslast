@@ -2,24 +2,38 @@
 import axios, { AxiosInstance, AxiosRequestConfig } from 'axios';
 
 const CONFIGURED_API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL ?? '').replace(/\/+$/, '');
-const LOCAL_API_BASE_URL = 'http://localhost:8080';
+const LOCAL_API_BASE_URL = (process.env.NEXT_PUBLIC_API_LOCAL_URL ?? 'http://localhost:8080').replace(/\/+$/, '');
 const API_V1_PREFIX = '/api/v1';
 const API_PREFIX = '/api';
+let cachedApiBaseUrl: string | null = null;
 
 const resolveApiBaseUrl = (): string => {
+  if (cachedApiBaseUrl !== null) {
+    return cachedApiBaseUrl;
+  }
+
   if (CONFIGURED_API_BASE_URL) {
-    return CONFIGURED_API_BASE_URL;
+    cachedApiBaseUrl = CONFIGURED_API_BASE_URL;
+    return cachedApiBaseUrl;
   }
 
   if (typeof window !== 'undefined') {
     if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
-      return LOCAL_API_BASE_URL;
+      cachedApiBaseUrl = LOCAL_API_BASE_URL;
+      return cachedApiBaseUrl;
     }
-    return window.location.origin;
+    cachedApiBaseUrl = window.location.origin;
+    return cachedApiBaseUrl;
   }
 
   return '';
 };
+
+const createJsonClient = (): AxiosInstance =>
+  axios.create({
+    ...(CONFIGURED_API_BASE_URL ? { baseURL: CONFIGURED_API_BASE_URL } : {}),
+    headers: { 'Content-Type': 'application/json' },
+  });
 
 const withPrefix = (prefix: string, path: string): string => {
   if (path.startsWith('http://') || path.startsWith('https://')) {
@@ -45,20 +59,9 @@ function processQueue(error: unknown, token: string | null): void {
   failedQueue = [];
 }
 
-export const apiClient: AxiosInstance = axios.create({
-  ...(CONFIGURED_API_BASE_URL ? { baseURL: CONFIGURED_API_BASE_URL } : {}),
-  headers: { 'Content-Type': 'application/json' },
-});
-
-export const fundingClient: AxiosInstance = axios.create({
-  ...(CONFIGURED_API_BASE_URL ? { baseURL: CONFIGURED_API_BASE_URL } : {}),
-  headers: { 'Content-Type': 'application/json' },
-});
-
-const refreshClient: AxiosInstance = axios.create({
-  ...(CONFIGURED_API_BASE_URL ? { baseURL: CONFIGURED_API_BASE_URL } : {}),
-  headers: { 'Content-Type': 'application/json' },
-});
+export const apiClient: AxiosInstance = createJsonClient();
+export const fundingClient: AxiosInstance = createJsonClient();
+const refreshClient: AxiosInstance = createJsonClient();
 
 // Request interceptor — attach access token
 apiClient.interceptors.request.use((config) => {
