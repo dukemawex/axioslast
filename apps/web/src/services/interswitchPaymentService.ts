@@ -34,8 +34,8 @@ export async function initiatePayment(data: {
   }
 
   const result = await response.json();
-  if (typeof window !== 'undefined' && result?.data?.paymentUrl) {
-    window.location.href = result.data.paymentUrl;
+  if (typeof window !== 'undefined' && result?.data?.data?.paymentUrl) {
+    window.location.href = result.data.data.paymentUrl;
   }
 
   return result;

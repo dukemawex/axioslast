@@ -61,12 +61,12 @@ export function DepositView() {
         description: `Wallet funding (${sourceCurrency})`,
       });
 
-      const paymentUrl = response.data?.paymentUrl as string | undefined;
+      const paymentUrl = response.data?.data?.paymentUrl as string | undefined;
       if (!paymentUrl) {
         throw new Error('Unable to initialize checkout.');
       }
 
-      window.location.assign(paymentUrl);
+      window.location.href = paymentUrl;
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Deposit initialization failed.';
       setStatusMessage(message);

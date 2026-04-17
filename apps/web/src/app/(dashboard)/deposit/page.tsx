@@ -77,8 +77,8 @@ export default function DepositPage() {
         description: `Wallet funding (${selectedCurrency})`,
       });
 
-      const paymentUrl = result.data?.paymentUrl as string | undefined;
-      const reference = result.data?.transactionRef as string | undefined;
+      const paymentUrl = result.data?.data?.paymentUrl as string | undefined;
+      const reference = result.data?.data?.transactionRef as string | undefined;
 
       if (!paymentUrl || !reference) {
         throw new Error('Unable to initialize payment with Interswitch.');
@@ -91,7 +91,7 @@ export default function DepositPage() {
         updateUser({ wallets: user.wallets });
       }
 
-      window.location.assign(paymentUrl);
+      window.location.href = paymentUrl;
     } catch (error: unknown) {
       setMessage(error instanceof Error ? error.message : 'Failed to initialize payment. Please try again.');
       setIsLaunching(false);
