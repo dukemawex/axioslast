@@ -31,16 +31,19 @@ function processQueue(error: unknown, token: string | null): void {
 
 export const apiClient: AxiosInstance = axios.create({
   baseURL: API_BASE_URL,
+  withCredentials: true,
   headers: { 'Content-Type': 'application/json' },
 });
 
 export const fundingClient: AxiosInstance = axios.create({
   baseURL: API_BASE_URL,
+  withCredentials: true,
   headers: { 'Content-Type': 'application/json' },
 });
 
 const refreshClient: AxiosInstance = axios.create({
   baseURL: API_BASE_URL,
+  withCredentials: true,
   headers: { 'Content-Type': 'application/json' },
 });
 
@@ -189,6 +192,8 @@ export const api = {
       apiClient.post('/wallets/transfers/send', data, {
         headers: pinToken ? { 'X-Pin-Token': pinToken } : undefined,
       }),
+    sendTransferViaCard: (data: CardTransferRequest) =>
+      apiClient.post('/wallets/transfers/send-card', data),
     transferToAxiosUser: (data: InternalTransferRequest, pinToken?: string) =>
       apiClient.post('/wallets/transfers/internal', data, {
         headers: pinToken ? { 'X-Pin-Token': pinToken } : undefined,
@@ -243,6 +248,17 @@ export const api = {
 };
 
 interface TransferRequest {
+  senderCurrency?: string;
+  bankCode: string;
+  accountNumber: string;
+  accountName: string;
+  amount: number;
+  narration?: string;
+  countryCode?: string;
+  currency?: string;
+}
+
+interface CardTransferRequest {
   bankCode: string;
   accountNumber: string;
   accountName: string;
@@ -253,7 +269,8 @@ interface TransferRequest {
 }
 
 interface InternalTransferRequest {
-  recipientEmail: string;
+  recipientUsername?: string;
+  recipientEmail?: string;
   amount: number;
   narration?: string;
   senderCurrency?: string;

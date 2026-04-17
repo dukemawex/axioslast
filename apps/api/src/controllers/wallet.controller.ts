@@ -7,6 +7,7 @@ import { deleteOtpSession, getOtpSession } from '../services/otpStore';
 
 const fundSchema = z.object({
   amount: z.number().positive().min(100),
+  currency: z.enum(['NGN', 'UGX', 'KES', 'GHS', 'ZAR']).optional(),
   transferToken: z.string().min(1).optional(),
   transactionReference: z.string().min(1).optional(),
 });
@@ -46,15 +47,42 @@ const sendMoneySchema = z.object({
   accountName: z.string().min(1),
   amount: z.number().positive().min(1000),
   narration: z.string().max(200).optional(),
+  senderCurrency: z.enum(['NGN', 'UGX', 'KES', 'GHS', 'ZAR']).optional(),
+  countryCode: z.string().trim().regex(/^[a-zA-Z]{2}$/).transform((value) => value.toUpperCase()).optional(),
+  currency: z.enum(['NGN', 'UGX', 'KES', 'GHS', 'ZAR']).optional(),
+});
+
+const sendMoneyViaCardSchema = z.object({
+  bankCode: z.string().min(1),
+  accountNumber: z.string().regex(/^\d{6,18}$/),
+  accountName: z.string().min(1),
+  amount: z.number().positive().min(1000),
+  narration: z.string().max(200).optional(),
   countryCode: z.string().trim().regex(/^[a-zA-Z]{2}$/).transform((value) => value.toUpperCase()).optional(),
   currency: z.enum(['NGN', 'UGX', 'KES', 'GHS', 'ZAR']).optional(),
 });
 
 const transferToAxiosUserSchema = z.object({
-  recipientEmail: z.string().email(),
+  recipientUsername: z
+    .string()
+    .trim()
+    .min(3)
+    .max(30)
+    // Start/end with alphanumeric, allow dot/underscore/hyphen in the middle, 3-30 chars total.
+    .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{1,28}[a-zA-Z0-9]$/)
+    .optional(),
+  recipientEmail: z.string().email().optional(),
   amount: z.number().positive().min(100),
   narration: z.string().max(200).optional(),
   senderCurrency: z.enum(['NGN', 'UGX', 'KES', 'GHS', 'ZAR']).optional(),
+}).superRefine((data, ctx) => {
+  if (!data.recipientUsername && !data.recipientEmail) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'recipientUsername or recipientEmail is required',
+      path: [],
+    });
+  }
 });
 
 const paycodeSchema = z.object({
@@ -73,24 +101,26 @@ export async function getWallets(req: AuthRequest, res: Response, next: NextFunc
 export async function fundWallet(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const data = fundSchema.parse(req.body);
-    if (!data.transferToken || !data.transactionReference) {
-      res.status(403).json({ error: 'OTP verification required before payment initiation.' });
-      return;
+    if (data.transferToken || data.transactionReference) {
+      if (!data.transferToken || !data.transactionReference) {
+        res.status(403).json({ error: 'OTP verification required before payment initiation.' });
+        return;
+      }
+
+      const otpSession = getOtpSession(data.transferToken);
+
+      if (!otpSession || !otpSession.verified) {
+        res.status(403).json({ error: 'Invalid or unverified transfer token.' });
+        return;
+      }
+
+      if (otpSession.transactionReference !== data.transactionReference) {
+        res.status(403).json({ error: 'Transfer token does not match transaction reference.' });
+        return;
+      }
+
+      deleteOtpSession(data.transferToken);
     }
-
-    const otpSession = getOtpSession(data.transferToken);
-
-    if (!otpSession || !otpSession.verified) {
-      res.status(403).json({ error: 'Invalid or unverified transfer token.' });
-      return;
-    }
-
-    if (otpSession.transactionReference !== data.transactionReference) {
-      res.status(403).json({ error: 'Transfer token does not match transaction reference.' });
-      return;
-    }
-
-    deleteOtpSession(data.transferToken);
 
     const user = await prisma.user.findUnique({
       where: { id: req.userId },
@@ -106,7 +136,8 @@ export async function fundWallet(req: AuthRequest, res: Response, next: NextFunc
       req.userId!,
       data.amount,
       user.email,
-      data.transactionReference
+      data.transactionReference,
+      data.currency
     );
 
     res.json(result);
@@ -291,6 +322,29 @@ export async function sendTransfer(req: AuthRequest, res: Response, next: NextFu
       amount: data.amount,
       narration: data.narration,
       pinToken: req.header('X-Pin-Token') || undefined,
+      senderCurrency: data.senderCurrency,
+      countryCode: data.countryCode,
+      currency: data.currency,
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof z.ZodError) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', details: err.errors });
+      return;
+    }
+    next(err);
+  }
+}
+
+export async function sendTransferViaCard(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = sendMoneyViaCardSchema.parse(req.body);
+    const result = await walletService.withdrawToBankViaCard(req.userId!, {
+      bankCode: data.bankCode,
+      accountNumber: data.accountNumber,
+      accountName: data.accountName,
+      amount: data.amount,
+      narration: data.narration,
       countryCode: data.countryCode,
       currency: data.currency,
     });
@@ -309,7 +363,7 @@ export async function transferToAxiosUser(req: AuthRequest, res: Response, next:
     const data = transferToAxiosUserSchema.parse(req.body);
     const result = await walletService.transferToAxiosUser(
       req.userId!,
-      data.recipientEmail,
+      data.recipientUsername || data.recipientEmail!,
       data.amount,
       data.narration,
       req.header('X-Pin-Token') || undefined,

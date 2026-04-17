@@ -24,6 +24,7 @@ function CallbackContent() {
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState<DepositStatus>('PENDING');
   const [amount, setAmount] = useState<string>('0.00');
+  const [currency, setCurrency] = useState<string>('NGN');
   const [error, setError] = useState('');
   const [attempts, setAttempts] = useState(0);
   const redirectTimerRef = useRef<number | null>(null);
@@ -42,6 +43,7 @@ function CallbackContent() {
       const data = response.data as VerifyResponse;
       setStatus(data.status);
       setAmount(data.amount);
+      setCurrency(data.currency);
       return data;
     } catch (err: unknown) {
       const e = err as { response?: { data?: { message?: string } }; message?: string };
@@ -87,7 +89,7 @@ function CallbackContent() {
     if (status === 'PAID') {
       return {
         icon: <CircleCheckBig className="w-12 h-12 text-success" />,
-        title: `₦${amount} deposited successfully`,
+        title: `${currency} ${amount} deposited successfully`,
         description: 'Redirecting you to your wallet...',
         cardClass: 'border-green-200 bg-green-50',
       };
@@ -108,7 +110,7 @@ function CallbackContent() {
       description: 'We are confirming your transaction with Interswitch.',
       cardClass: 'border-amber-200 bg-amber-50',
     };
-  }, [amount, error, loading, status]);
+  }, [amount, currency, error, loading, status]);
 
   return (
     <div className="max-w-md mx-auto py-12">

@@ -1,5 +1,5 @@
 'use client';
-import { Suspense, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -31,20 +31,50 @@ function LoginPageContent() {
   const [requires2FA, setRequires2FA] = useState(false);
   const [tempToken, setTempToken] = useState('');
   const [twoFactorCode, setTwoFactorCode] = useState('');
+  const [rememberCredentials, setRememberCredentials] = useState(false);
   const router = useRouter();
   const searchParams = useSearchParams();
   const { setAuth } = useAuthStore();
 
   const message = searchParams.get('message');
 
-  const { register, handleSubmit, formState: { errors } } = useForm<FormData>({
+  const { register, handleSubmit, setValue, formState: { errors } } = useForm<FormData>({
     resolver: zodResolver(schema),
   });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = window.localStorage.getItem('axiospay-login-remember');
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { identifier?: string; password?: string };
+      if (parsed.identifier) {
+        setValue('identifier', parsed.identifier);
+      }
+      if (parsed.password) {
+        setValue('password', parsed.password);
+      }
+      setRememberCredentials(Boolean(parsed.identifier || parsed.password));
+    } catch {
+      // Ignore malformed remembered credentials.
+    }
+  }, [setValue]);
 
   async function onSubmit(data: FormData) {
     setLoading(true);
     setError('');
     try {
+      if (typeof window !== 'undefined') {
+        if (rememberCredentials) {
+          window.localStorage.setItem(
+            'axiospay-login-remember',
+            JSON.stringify({ identifier: data.identifier, password: data.password })
+          );
+        } else {
+          window.localStorage.removeItem('axiospay-login-remember');
+        }
+      }
+
       const result = await api.auth.login(data);
       if (result.data.requires2FA) {
         setRequires2FA(true);
@@ -56,6 +86,17 @@ function LoginPageContent() {
     } catch (err: unknown) {
       const e = err as { response?: { data?: { error?: string } } };
       const code = e?.response?.data?.error || '';
+
+      if (code === 'TERMS_NOT_ACCEPTED' && typeof window !== 'undefined') {
+        const onboardingToken =
+          window.sessionStorage.getItem('terms_onboarding_token') ||
+          window.sessionStorage.getItem('kyc_onboarding_token');
+        if (onboardingToken) {
+          router.push(`/terms?token=${encodeURIComponent(onboardingToken)}`);
+          return;
+        }
+      }
+
       setError(ERROR_MESSAGES[code] || 'Login failed. Please try again.');
     } finally {
       setLoading(false);
@@ -101,15 +142,26 @@ function LoginPageContent() {
           <Input
             label="Username or Phone Number"
             placeholder="duke123 or +2348012345678"
+            autoComplete="username"
             {...register('identifier')}
             error={errors.identifier?.message}
           />
           <Input
             label="Password"
             type="password"
+            autoComplete="current-password"
             {...register('password')}
             error={errors.password?.message}
           />
+          <label className="flex items-center gap-2 text-sm text-slate-600">
+            <input
+              type="checkbox"
+              checked={rememberCredentials}
+              onChange={(event) => setRememberCredentials(event.target.checked)}
+              className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+            />
+            Remember username and password on this device
+          </label>
           <div className="text-right">
             <Link href="/forgot-password" className="text-xs font-medium text-emerald-700 transition hover:text-emerald-600">
               Forgot password?

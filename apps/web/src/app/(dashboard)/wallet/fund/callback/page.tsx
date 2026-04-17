@@ -31,6 +31,7 @@ export default function FundCallbackPage() {
     fetch(`${API}/api/funding/verify`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
       body: JSON.stringify({ reference }),
     })
       .then((response) => response.json())

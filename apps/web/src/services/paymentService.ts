@@ -54,6 +54,7 @@ export async function resendPaymentOTP(params: {
  */
 export async function initiatePayment(params: {
   amount: number;
+  currency?: 'NGN' | 'UGX' | 'KES' | 'GHS' | 'ZAR';
   transferToken: string;
   transactionReference: string;
 }): Promise<{ paymentUrl: string; reference: string }> {
