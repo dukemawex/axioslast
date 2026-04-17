@@ -1,8 +1,10 @@
 'use client';
 import axios, { AxiosInstance, AxiosRequestConfig } from 'axios';
 
-const DEFAULT_API_BASE_URL = 'https://web-production-8a774.up.railway.app';
-const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL ?? DEFAULT_API_BASE_URL).replace(/\/+$/, '');
+const isLocalBrowser =
+  typeof window !== 'undefined' &&
+  (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL ?? (isLocalBrowser ? 'http://localhost:8080' : '')).replace(/\/+$/, '');
 const API_V1_PREFIX = '/api/v1';
 const API_PREFIX = '/api';
 
