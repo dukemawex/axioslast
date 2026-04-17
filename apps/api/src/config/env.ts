@@ -74,6 +74,16 @@ if (!result.success) {
   process.exit(1);
 }
 
+if (
+  result.data.NODE_ENV === 'production' &&
+  !result.data.JWT_SECRET &&
+  !result.data.JWT_ACCESS_SECRET &&
+  !result.data.JWT_REFRESH_SECRET
+) {
+  console.error('❌ JWT_SECRET (or JWT_ACCESS_SECRET/JWT_REFRESH_SECRET) must be set in production.');
+  process.exit(1);
+}
+
 const defaultedKeys = [
   'REDIS_URL',
   'REDIS_TLS_REJECT_UNAUTHORIZED',

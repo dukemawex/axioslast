@@ -22,7 +22,8 @@ const normalizeOrigin = (value: string): string | null => {
 };
 
 const defaultClientOrigin = 'https://axioslast-web.vercel.app';
-const clientOrigin = normalizeOrigin(process.env.CLIENT_URL ?? env.CLIENT_URL ?? defaultClientOrigin) ?? defaultClientOrigin;
+const configuredClientOrigin = process.env.CLIENT_URL ?? env.CLIENT_URL ?? defaultClientOrigin;
+const clientOrigin = normalizeOrigin(configuredClientOrigin) || defaultClientOrigin;
 
 const extraAllowedOrigins = (process.env.CORS_ALLOWED_ORIGINS ?? '')
   .split(',')
@@ -51,7 +52,8 @@ const corsOptions: cors.CorsOptions = {
       callback(null, true);
       return;
     }
-    callback(new Error(`CORS origin blocked: ${origin}`));
+    console.warn('Blocked CORS origin', { origin });
+    callback(new Error('CORS origin blocked'));
   },
 };
 
