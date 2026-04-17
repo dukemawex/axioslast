@@ -27,15 +27,22 @@ const allowedOrigins = new Set([
   frontendOrigin,
 ]);
 
+console.log('🔐 Allowed CORS origins:', Array.from(allowedOrigins));
+
 const corsOptions: cors.CorsOptions = {
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Idempotency-Key', 'Accept', 'Origin'],
+  exposedHeaders: ['Content-Type'],
+  maxAge: 86400,
   origin: (origin, callback) => {
+    console.log(`[CORS] Preflight request from origin: ${origin}`);
     if (!origin || allowedOrigins.has(origin)) {
+      console.log(`[CORS] Origin allowed: ${origin}`);
       callback(null, true);
       return;
     }
+    console.warn(`[CORS] Origin blocked: ${origin}`);
     callback(new Error('CORS origin not allowed'));
   },
 };
@@ -103,9 +110,8 @@ const logRouteTree = (): void => {
   console.log('📚 Registered routes:\n' + routes.join('\n'));
 };
 
-app.use(helmet());
+app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors(corsOptions));
-app.options('/api/v1/auth/register', cors(corsOptions));
 app.options('*', cors(corsOptions));
 app.use(compression());
 app.use(morgan('combined'));
