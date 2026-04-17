@@ -23,34 +23,32 @@ RUN npm run build --workspace @axiospay/api
 # ---- Production Stage ----
 FROM node:20-alpine AS runner
 
-WORKDIR /app
+WORKDIR /app/apps/api
 
 ENV NODE_ENV=production
 
 RUN apk add --no-cache openssl
 
 # Copy manifests
-COPY package*.json ./
-COPY apps/api/package*.json ./apps/api/
+COPY package*.json /app/
+COPY apps/api/package*.json ./
 
 # Copy prisma schema and migrations into final image
-COPY apps/api/prisma ./apps/api/prisma
+COPY apps/api/prisma ./prisma
 
 # Install production dependencies for API workspace
-RUN npm ci --omit=dev --workspace @axiospay/api
-
-WORKDIR /app/apps/api
+RUN cd /app && npm ci --omit=dev --workspace @axiospay/api
 
 # Regenerate prisma client in runtime image
-RUN npx prisma generate --schema prisma/schema.prisma
+RUN npx prisma generate --schema ./prisma/schema.prisma
 
 # Copy compiled app artifacts
 COPY --from=builder /app/apps/api/dist ./dist
 
 # Copy startup script from repository root
-COPY start.sh /app/start.sh
-RUN chmod +x /app/start.sh
+COPY start.sh ./start.sh
+RUN chmod +x ./start.sh
 
 EXPOSE 3000
 
-CMD ["/app/start.sh"]
+CMD ["./start.sh"]
