@@ -14,8 +14,7 @@ RUN npm install
 COPY apps/api/src ./src
 COPY apps/api/tsconfig.json ./
 
-RUN npx prisma generate
-RUN npx tsc
+RUN npm run build
 RUN npm prune --omit=dev
 
 # Stage 2: Production
@@ -30,4 +29,4 @@ COPY apps/api/package*.json ./
 
 EXPOSE 3001
 
-CMD ["npm", "run", "start"]
+CMD ["sh", "-c", "npm run prisma:migrate:deploy && npm run start:runtime"]
