@@ -195,8 +195,6 @@ export async function initiatePayment(
   const checkoutEndpointCandidates = [
     '/collections/api/v1/getcheckupurl',
     '/collections/api/v1/getcheckouturl',
-    '/api/v1/getcheckupurl',
-    '/api/v1/getcheckouturl',
   ];
 
   try {
