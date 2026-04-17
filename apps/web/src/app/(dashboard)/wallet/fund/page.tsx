@@ -39,6 +39,7 @@ export default function FundWalletPage() {
       const response = await fetch(`${API}/api/funding/initiate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({
           userId: user.id,
           amount: Number(amount),

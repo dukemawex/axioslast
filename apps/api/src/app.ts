@@ -8,6 +8,7 @@ import { errorMiddleware } from './middleware/error.middleware';
 import apiRoutes from './routes/index';
 import walletFundingRoutes from './routes/wallet-funding.routes';
 import fundingRoutes from './routes/funding';
+import transfersRoutes from './routes/transfers.routes';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -29,14 +30,10 @@ const allowedOrigins = new Set([
 const corsOptions: cors.CorsOptions = {
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Idempotency-Key'],
-  origin: (origin, callback) => {
-    if (!origin || allowedOrigins.has(origin)) {
-      callback(null, true);
-      return;
-    }
-    callback(new Error('CORS origin not allowed'));
-  },
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Idempotency-Key', 'X-Requested-With', 'Accept', 'Origin'],
+  exposedHeaders: ['Content-Type'],
+  maxAge: 86400,
+  origin: ['https://axioslast-web.vercel.app', 'http://localhost:3000', 'http://localhost:8080'],
 };
 
 const normalizeRoutePath = (path: string): string => {
@@ -102,9 +99,9 @@ const logRouteTree = (): void => {
   console.log('📚 Registered routes:\n' + routes.join('\n'));
 };
 
-app.use(helmet());
+app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors(corsOptions));
-app.options('*', cors());
+app.options('*', cors(corsOptions));
 app.use(compression());
 app.use(morgan('combined'));
 
@@ -128,6 +125,7 @@ app.get('/', (_req: Request, res: Response) => {
 app.use('/api/v1', apiRoutes);
 app.use('/api', walletFundingRoutes);
 app.use('/api/funding', fundingRoutes);
+app.use('/api/transfers', transfersRoutes);
 logRouteTree();
 
 app.use((_req: Request, res: Response) => {

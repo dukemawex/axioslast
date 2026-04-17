@@ -13,7 +13,11 @@ import {
   storeVerificationValue,
   verifyOTP,
 } from './otp.service';
-import { sendWelcomeEmail, sendPasswordResetOTP, sendLoginNotificationEmail } from './email.service';
+import {
+  sendWelcomeEmail,
+  sendPasswordResetOTP,
+  sendLoginNotificationEmail,
+} from './email.service';
 import * as twoFactorService from './twoFactor.service';
 
 const RESET_OTP_TTL = 900; // 15 minutes
@@ -156,7 +160,6 @@ export async function register(
         reason: error instanceof Error ? error.message : String(error),
       });
     });
-
     // 48-char token provides high entropy while remaining URL-safe for onboarding redirects.
     const onboardingToken = nanoid(48);
     await redis.set(`terms:onboarding:${onboardingToken}`, user.id, "EX", TERMS_ONBOARDING_TTL_SECONDS);

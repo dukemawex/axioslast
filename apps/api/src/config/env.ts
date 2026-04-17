@@ -18,6 +18,16 @@ const envSchema = z.object({
   BASE_URL: z.string().url().default('https://api-gateway.interswitchng.com'),
   INTERSWITCH_BASE_URL: z.string().url().optional(),
   INTERSWITCH_PASSPORT_URL: z.string().url().default('https://example.invalid'),
+  INTERSWITCH_NAME_ENQUIRY_BASE_URL: z
+    .string()
+    .url()
+    .default('https://sandbox.interswitchng.com/api/v2/nameenquiry'),
+  INTERSWITCH_FUNDS_TRANSFER_URL: z
+    .string()
+    .url()
+    .default('https://sandbox.interswitchng.com/api/v1/purchases/transfers'),
+  INTERSWITCH_TERMINAL_ID: z.string().min(1).default('3PBP0001'),
+  INTERSWITCH_TRANSFER_SECRET_KEY: z.string().min(1).default('placeholder-transfer-secret'),
   INTERSWITCH_CLIENT_ID: z.string().min(1).default('placeholder-client-id'),
   INTERSWITCH_CLIENT_SECRET: z.string().min(1).default('placeholder-client-secret'),
   INTERSWITCH_MERCHANT_CODE: z.string().min(1).default('placeholder-merchant-code'),
@@ -28,7 +38,6 @@ const envSchema = z.object({
   TWILIO_ACCOUNT_SID: z.string().min(1).default('placeholder-twilio-sid'),
   TWILIO_AUTH_TOKEN: z.string().min(1).default('placeholder-twilio-token'),
   TWILIO_PHONE_NUMBER: z.string().min(1).default('placeholder-twilio-number'),
-  RESEND_API_KEY: z.string().min(1).default('placeholder-resend-api-key'),
   EMAIL_FROM: z.string().email().default('info@axiospay.space'),
   APP_BASE_URL: z.string().url().default('http://localhost:8080').transform((value) => new URL(value).origin),
   FRONTEND_URL: z
@@ -67,6 +76,10 @@ const defaultedKeys = [
   'BASE_URL',
   'INTERSWITCH_BASE_URL',
   'INTERSWITCH_PASSPORT_URL',
+  'INTERSWITCH_NAME_ENQUIRY_BASE_URL',
+  'INTERSWITCH_FUNDS_TRANSFER_URL',
+  'INTERSWITCH_TERMINAL_ID',
+  'INTERSWITCH_TRANSFER_SECRET_KEY',
   'INTERSWITCH_CLIENT_ID',
   'INTERSWITCH_CLIENT_SECRET',
   'INTERSWITCH_MERCHANT_CODE',
@@ -74,7 +87,6 @@ const defaultedKeys = [
   'NEXT_PUBLIC_INTERSWITCH_MERCHANT_CODE',
   'NEXT_PUBLIC_INTERSWITCH_PAY_ITEM_ID',
   'INTERSWITCH_WEBHOOK_SECRET',
-  'RESEND_API_KEY',
   'EMAIL_FROM',
   'ENCRYPTION_KEY',
   'ADMIN_EMAIL',

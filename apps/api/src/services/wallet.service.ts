@@ -12,6 +12,7 @@ import {
   getBankList,
   resolveAccount,
   sendMoney,
+  chargeToken,
 } from './interswitch.service';
 import { verifyPinToken } from './pin.service';
 import { sendDepositConfirmationEmail } from './email.service';
@@ -138,6 +139,12 @@ function maskEmail(email: string): string {
   return `${local.slice(0, 2)}***@${safeDomain}`;
 }
 
+function getRecipientDisplay(recipient: { username?: string | null; email: string }): string {
+  const username = recipient.username?.trim();
+  if (username) return `@${username}`;
+  return maskEmail(recipient.email);
+}
+
 async function assertTransferCompliance(userId: string): Promise<{
   id: string;
   email: string;
@@ -195,17 +202,38 @@ export async function fundWallet(
   userId: string,
   amount: number,
   userEmail: string,
-  transactionReference?: string
+  transactionReference?: string,
+  walletCurrency?: string
 ): Promise<{ paymentUrl: string; reference: string }> {
-  const decimalAmount = new Decimal(amount);
-  if (decimalAmount.lt(100)) throw new Error('INVALID_AMOUNT');
+  const creditAmount = new Decimal(amount);
+  if (creditAmount.lte(0)) throw new Error('INVALID_AMOUNT');
+
+  const targetCurrency = walletCurrency
+    ? normalizeTransferCurrency(walletCurrency)
+    : ('NGN' as const);
+
+  const checkoutAmountNgn =
+    targetCurrency === 'NGN'
+      ? creditAmount
+      : creditAmount
+          .mul(await getRate(targetCurrency, 'NGN'))
+          .toDecimalPlaces(2, Decimal.ROUND_UP);
+
+  if (checkoutAmountNgn.lt(100)) throw new Error('INVALID_AMOUNT');
+
+  const checkoutAmountInKobo = checkoutAmountNgn.mul(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber();
 
   const { paymentUrl, reference } = await initiatePayment({
-    amount,
+    amount: checkoutAmountNgn.toNumber(),
     userId,
     userEmail,
     transactionReference,
   });
+
+  const exchangeRate =
+    checkoutAmountNgn.eq(0)
+      ? new Decimal(1)
+      : creditAmount.div(checkoutAmountNgn).toDecimalPlaces(6, Decimal.ROUND_HALF_UP);
 
   await prisma.transaction.create({
     data: {
@@ -213,14 +241,19 @@ export async function fundWallet(
       type: 'DEPOSIT',
       status: 'PENDING',
       fromCurrency: 'NGN',
-      toCurrency: 'NGN',
-      fromAmount: decimalAmount,
-      toAmount: decimalAmount,
-      exchangeRate: new Decimal(1),
+      toCurrency: targetCurrency,
+      fromAmount: checkoutAmountNgn,
+      toAmount: creditAmount,
+      exchangeRate,
       fee: new Decimal(0),
       reference,
-      narration: 'Wallet funding — NGN',
-      metadata: { provider: 'interswitch' },
+      narration: `Wallet funding — ${targetCurrency}`,
+      metadata: {
+        provider: 'interswitch',
+        checkoutCurrency: 'NGN',
+        checkoutAmountInKobo,
+        creditedCurrency: targetCurrency,
+      },
     },
   });
 
@@ -432,7 +465,7 @@ export async function completeDeposit(reference: string): Promise<boolean> {
           !Array.isArray(transaction.metadata)
             ? (transaction.metadata as Record<string, unknown>)
             : {}),
-          notification: `Deposit of ₦${new Decimal(transaction.toAmount.toString()).toFixed(2)} successful`,
+          notification: `Deposit of ${transaction.toCurrency} ${new Decimal(transaction.toAmount.toString()).toFixed(CURRENCY_DECIMAL_PLACES[transaction.toCurrency as (typeof SUPPORTED_TRANSFER_CURRENCIES)[number]] ?? 2)} successful`,
         },
       },
     });
@@ -441,7 +474,7 @@ export async function completeDeposit(reference: string): Promise<boolean> {
       data: {
         userId: transaction.userId,
         type: 'DEPOSIT',
-        message: `Deposit of ₦${new Decimal(transaction.toAmount.toString()).toFixed(2)} successful`,
+        message: `Deposit of ${transaction.toCurrency} ${new Decimal(transaction.toAmount.toString()).toFixed(CURRENCY_DECIMAL_PLACES[transaction.toCurrency as (typeof SUPPORTED_TRANSFER_CURRENCIES)[number]] ?? 2)} successful`,
         metadata: { reference: transaction.reference },
       },
     });
@@ -489,7 +522,18 @@ export async function verifyDeposit(userId: string, reference: string): Promise<
     };
   }
 
-  const amountInKobo = new Decimal(transaction.toAmount.toString()).mul(100).toNumber();
+  const metadata =
+    transaction.metadata && typeof transaction.metadata === 'object' && !Array.isArray(transaction.metadata)
+      ? (transaction.metadata as Record<string, unknown>)
+      : null;
+  const metadataCheckoutAmount = metadata?.checkoutAmountInKobo;
+  const amountInKobo =
+    typeof metadataCheckoutAmount === 'number' && Number.isFinite(metadataCheckoutAmount)
+      ? Math.round(metadataCheckoutAmount)
+      : new Decimal(transaction.fromAmount.toString())
+          .mul(100)
+          .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+          .toNumber();
   const requery = await queryTransaction(reference, amountInKobo);
   const status = requery.status;
 
@@ -593,7 +637,7 @@ export async function requestRefund(userId: string, transactionId: string, reaso
       data: {
         userId,
         type: 'REFUND',
-        message: `Refund of ₦${amount.toFixed(2)} initiated`,
+        message: `Refund of ${tx.toCurrency} ${amount.toFixed(CURRENCY_DECIMAL_PLACES[tx.toCurrency as (typeof SUPPORTED_TRANSFER_CURRENCIES)[number]] ?? 2)} initiated`,
         metadata: { transactionId: tx.id, reason },
       },
     });
@@ -708,6 +752,7 @@ export async function withdrawToBank(
     amount: number;
     narration?: string;
     pinToken?: string;
+    senderCurrency?: string;
     currency?: string;
     countryCode?: string;
   }
@@ -723,16 +768,27 @@ export async function withdrawToBank(
     fallbackCountry: user.country,
     fallbackCurrency: user.currency,
   });
+  const sourceCurrency = params.senderCurrency
+    ? normalizeTransferCurrency(params.senderCurrency)
+    : resolved.currency;
   const normalizedAccountNumber = normalizeAccountNumber(params.accountNumber, resolved.countryCode);
 
-  const wallet = await getWalletByCurrency(userId, resolved.currency);
+  const wallet = await getWalletByCurrency(userId, sourceCurrency);
   if (!wallet || new Decimal(wallet.balance.toString()).lt(amount)) {
     throw new Error('INSUFFICIENT_BALANCE');
   }
 
+  const exchangeRate =
+    sourceCurrency === resolved.currency
+      ? new Decimal(1)
+      : await getRate(sourceCurrency, resolved.currency);
+  const payoutAmount = amount
+    .mul(exchangeRate)
+    .toDecimalPlaces(CURRENCY_DECIMAL_PLACES[resolved.currency], Decimal.ROUND_DOWN);
+
   const txRef = `AXP-WDR-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
   await prisma.wallet.update({
-    where: { userId_currency: { userId, currency: resolved.currency } },
+    where: { userId_currency: { userId, currency: sourceCurrency } },
     data: { balance: { decrement: amount.toNumber() } },
   });
 
@@ -741,11 +797,11 @@ export async function withdrawToBank(
       userId,
       type: 'WITHDRAWAL',
       status: 'PROCESSING',
-      fromCurrency: resolved.currency,
+      fromCurrency: sourceCurrency,
       toCurrency: resolved.currency,
       fromAmount: amount,
-      toAmount: amount,
-      exchangeRate: new Decimal(1),
+      toAmount: payoutAmount,
+      exchangeRate,
       fee: new Decimal(0),
       reference: txRef,
       narration: params.narration || 'Wallet withdrawal',
@@ -778,7 +834,7 @@ export async function withdrawToBank(
       beneficiaryBankCode: params.bankCode,
       beneficiaryAccountNumber: normalizedAccountNumber,
       beneficiaryAccountName: params.accountName,
-      amount: amount.toNumber(),
+      amount: payoutAmount.toNumber(),
       narration: params.narration,
       senderName: `${user.firstName} ${user.lastName}`,
       senderCurrency: resolved.currency,
@@ -792,7 +848,7 @@ export async function withdrawToBank(
 
     if (transfer.status !== 'SUCCESS') {
       await prisma.wallet.update({
-        where: { userId_currency: { userId, currency: resolved.currency } },
+        where: { userId_currency: { userId, currency: sourceCurrency } },
         data: { balance: { increment: amount.toNumber() } },
       });
       await prisma.notification.create({
@@ -818,7 +874,7 @@ export async function withdrawToBank(
     return { status: 'SUCCESS', reference: txRef };
   } catch (error) {
     await prisma.wallet.update({
-      where: { userId_currency: { userId, currency: resolved.currency } },
+      where: { userId_currency: { userId, currency: sourceCurrency } },
       data: { balance: { increment: amount.toNumber() } },
     });
     await prisma.transaction.update({
@@ -829,9 +885,117 @@ export async function withdrawToBank(
   }
 }
 
+export async function withdrawToBankViaCard(
+  userId: string,
+  params: {
+    bankCode: string;
+    accountNumber: string;
+    accountName: string;
+    amount: number;
+    narration?: string;
+    currency?: string;
+    countryCode?: string;
+  }
+) {
+  const amount = new Decimal(params.amount);
+  if (amount.lt(1000)) throw new Error('INVALID_AMOUNT');
+
+  const user = await assertTransferCompliance(userId);
+  const userRecord = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { cardToken: true },
+  });
+
+  if (!userRecord?.cardToken) {
+    throw new Error('CARD_NOT_TOKENIZED');
+  }
+
+  const resolved = resolveCountryAndCurrency({
+    countryCode: params.countryCode,
+    currency: params.currency,
+    fallbackCountry: user.country,
+    fallbackCurrency: user.currency,
+  });
+  const normalizedAccountNumber = normalizeAccountNumber(params.accountNumber, resolved.countryCode);
+  const txRef = `AXP-CDW-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+
+  const transaction = await prisma.transaction.create({
+    data: {
+      userId,
+      type: 'WITHDRAWAL',
+      status: 'PROCESSING',
+      fromCurrency: resolved.currency,
+      toCurrency: resolved.currency,
+      fromAmount: amount,
+      toAmount: amount,
+      exchangeRate: new Decimal(1),
+      fee: new Decimal(0),
+      reference: txRef,
+      narration: params.narration || 'Card to bank transfer',
+      metadata: {
+        paymentMethod: 'CARD',
+        countryCode: resolved.countryCode,
+        bankCode: params.bankCode,
+        accountNumber: normalizedAccountNumber,
+        accountName: params.accountName,
+      },
+    },
+  });
+
+  try {
+    const charge = await chargeToken(userId, amount.toNumber(), userRecord.cardToken);
+
+    if (!charge.success) {
+      await prisma.transaction.update({
+        where: { id: transaction.id },
+        data: { status: 'FAILED' },
+      });
+      return { status: 'FAILED', reference: txRef, reason: 'CARD_CHARGE_FAILED' as const };
+    }
+
+    const transfer = await sendMoney(userId, {
+      beneficiaryBankCode: params.bankCode,
+      beneficiaryAccountNumber: normalizedAccountNumber,
+      beneficiaryAccountName: params.accountName,
+      amount: amount.toNumber(),
+      narration: params.narration,
+      senderName: `${user.firstName} ${user.lastName}`,
+      senderCurrency: resolved.currency,
+      countryCode: resolved.countryCode,
+    });
+
+    await prisma.transaction.update({
+      where: { id: transaction.id },
+      data: {
+        status: transfer.status === 'SUCCESS' ? 'COMPLETED' : 'FAILED',
+        metadata: {
+          ...(transaction.metadata && typeof transaction.metadata === 'object' && !Array.isArray(transaction.metadata)
+            ? (transaction.metadata as Record<string, unknown>)
+            : {}),
+          chargeReference: charge.reference,
+          transferReference: transfer.reference,
+        },
+      },
+    });
+
+    return {
+      status: transfer.status,
+      reference: txRef,
+      chargeReference: charge.reference,
+      transferReference: transfer.reference,
+    };
+  } catch (error) {
+    await prisma.transaction.update({
+      where: { id: transaction.id },
+      data: { status: 'FAILED' },
+    });
+    throw error;
+  }
+}
+
 export async function transferToAxiosUser(
   userId: string,
-  recipientEmail: string,
+  recipientIdentifier: string,
   amountValue: number,
   narration?: string,
   pinToken?: string,
@@ -841,13 +1005,26 @@ export async function transferToAxiosUser(
   if (amount.lte(0)) throw new Error('INVALID_AMOUNT');
   await verifyPinToken(userId, pinToken);
   const sender = await assertTransferCompliance(userId);
-  const normalizedRecipientEmail = recipientEmail.trim().toLowerCase();
+  const normalizedRecipientIdentifier = recipientIdentifier.trim().toLowerCase();
   const currency = senderCurrency
     ? normalizeTransferCurrency(senderCurrency)
     : normalizeTransferCurrency(sender.currency);
-  const recipient = await prisma.user.findUnique({
-    where: { email: normalizedRecipientEmail },
-    select: { id: true, email: true, currency: true, termsAccepted: true, kycStatus: true, isFrozen: true },
+  const recipient = await prisma.user.findFirst({
+    where: {
+      OR: [
+        { username: normalizedRecipientIdentifier },
+        { email: normalizedRecipientIdentifier },
+      ],
+    },
+    select: {
+      id: true,
+      email: true,
+      username: true,
+      currency: true,
+      termsAccepted: true,
+      kycStatus: true,
+      isFrozen: true,
+    },
   });
   if (!recipient) throw new Error('USER_NOT_FOUND');
   if (recipient.isFrozen) throw new Error('ACCOUNT_FROZEN');
@@ -867,6 +1044,7 @@ export async function transferToAxiosUser(
   const recipientAmount = amount
     .mul(exchangeRate)
     .toDecimalPlaces(CURRENCY_DECIMAL_PLACES[recipientCurrency], Decimal.ROUND_DOWN);
+  const recipientDisplay = getRecipientDisplay(recipient);
 
   const reference = `AXP-INT-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
   await prisma.$transaction(async (db: Prisma.TransactionClient) => {
@@ -891,9 +1069,10 @@ export async function transferToAxiosUser(
         exchangeRate,
         fee: new Decimal(0),
         reference,
-        narration: narration || `Transfer to Axios Pay user ${maskEmail(recipient.email)}`,
+        narration: narration || `Transfer to Axios Pay user ${recipientDisplay}`,
         metadata: {
           recipientUserId: recipient.id,
+          recipientUsername: recipient.username || null,
           recipientEmailMasked: maskEmail(recipient.email),
           internalTransfer: true,
           mock: process.env.NODE_ENV !== 'production',
@@ -904,7 +1083,7 @@ export async function transferToAxiosUser(
       data: {
         userId,
         type: 'WITHDRAWAL',
-        message: `Transfer of ${currency} ${amount.toFixed(CURRENCY_DECIMAL_PLACES[currency])} to ${maskEmail(recipient.email)} completed`,
+        message: `Transfer of ${currency} ${amount.toFixed(CURRENCY_DECIMAL_PLACES[currency])} to ${recipientDisplay} completed`,
         metadata: { reference, internalTransfer: true },
       },
     });
