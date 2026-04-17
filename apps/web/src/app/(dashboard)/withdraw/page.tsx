@@ -244,7 +244,7 @@ export default function WithdrawPage() {
             <label className="text-sm font-medium text-text-primary">Recipient Axios Pay Username</label>
             <input
               value={recipientUsername}
-              onChange={(e) => setRecipientUsername(e.target.value.replace(/^@+/, '').trim().toLowerCase())}
+              onChange={(e) => setRecipientUsername(e.target.value.trim().replace(/^@+/, '').toLowerCase())}
               className="w-full px-3 py-2.5 rounded-btn border border-border text-text-primary bg-surface focus:outline-none focus:ring-2 focus:ring-brand-amber"
               placeholder="e.g. duke123"
             />

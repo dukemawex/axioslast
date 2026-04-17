@@ -56,7 +56,8 @@ const transferToAxiosUserSchema = z.object({
     .trim()
     .min(3)
     .max(30)
-    .regex(/^[a-zA-Z0-9](?:[a-zA-Z0-9._-]{1,28}[a-zA-Z0-9])?$/)
+    // Start/end with alphanumeric, allow dot/underscore/hyphen in the middle, 3-30 chars total.
+    .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{1,28}[a-zA-Z0-9]$/)
     .optional(),
   recipientEmail: z.string().email().optional(),
   amount: z.number().positive().min(100),
@@ -67,7 +68,7 @@ const transferToAxiosUserSchema = z.object({
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       message: 'recipientUsername or recipientEmail is required',
-      path: ['recipientUsername'],
+      path: [],
     });
   }
 });
