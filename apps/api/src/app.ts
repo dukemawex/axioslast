@@ -13,19 +13,33 @@ import transfersRoutes from './routes/transfers.routes';
 const app = express();
 app.set('trust proxy', 1);
 
-const frontendOrigin = (() => {
-  const configuredOrigin = process.env.FRONTEND_URL ?? env.FRONTEND_URL;
+const normalizeOrigin = (value: string): string | null => {
   try {
-    return new URL(configuredOrigin).origin;
+    return new URL(value).origin;
   } catch {
-    return env.FRONTEND_URL;
+    return null;
   }
-})();
+};
 
-const allowedOrigins = new Set([
-  'https://axioslast-web.vercel.app',
-  frontendOrigin,
-]);
+const extraAllowedOrigins = (process.env.CORS_ALLOWED_ORIGINS ?? '')
+  .split(',')
+  .map((origin) => normalizeOrigin(origin.trim()))
+  .filter((origin): origin is string => Boolean(origin));
+
+const allowedOrigins = new Set(
+  [
+    env.FRONTEND_URL,
+    process.env.FRONTEND_URL,
+    'https://axioslast-web.vercel.app',
+    'http://localhost:3000',
+    'http://localhost:8080',
+    ...extraAllowedOrigins,
+  ]
+    .map((origin) => (origin ? normalizeOrigin(origin) : null))
+    .filter((origin): origin is string => Boolean(origin))
+);
+
+const vercelPreviewOriginPattern = /^https:\/\/axioslast-web-[a-z0-9-]+\.vercel\.app$/i;
 
 const corsOptions: cors.CorsOptions = {
   credentials: true,
@@ -33,7 +47,13 @@ const corsOptions: cors.CorsOptions = {
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Idempotency-Key', 'X-Requested-With', 'Accept', 'Origin'],
   exposedHeaders: ['Content-Type'],
   maxAge: 86400,
-  origin: ['https://axioslast-web.vercel.app', 'http://localhost:3000', 'http://localhost:8080'],
+  origin: (origin, callback) => {
+    if (!origin || allowedOrigins.has(origin) || vercelPreviewOriginPattern.test(origin)) {
+      callback(null, true);
+      return;
+    }
+    callback(new Error(`CORS origin blocked: ${origin}`));
+  },
 };
 
 const normalizeRoutePath = (path: string): string => {
