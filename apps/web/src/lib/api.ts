@@ -1,9 +1,40 @@
 'use client';
 import axios, { AxiosInstance, AxiosRequestConfig } from 'axios';
 
-const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL ?? '').replace(/\/+$/, '');
+const CONFIGURED_API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL ?? '').replace(/\/+$/, '');
+const LOCAL_API_BASE_URL = (process.env.NEXT_PUBLIC_API_LOCAL_URL ?? 'http://localhost:8080').replace(/\/+$/, '');
 const API_V1_PREFIX = '/api/v1';
 const API_PREFIX = '/api';
+let cachedApiBaseUrl: string | null = null;
+
+const resolveApiBaseUrl = (): string => {
+  if (cachedApiBaseUrl !== null) {
+    return cachedApiBaseUrl;
+  }
+
+  if (CONFIGURED_API_BASE_URL) {
+    cachedApiBaseUrl = CONFIGURED_API_BASE_URL;
+    return cachedApiBaseUrl;
+  }
+
+  if (typeof window !== 'undefined') {
+    if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+      cachedApiBaseUrl = LOCAL_API_BASE_URL;
+      return cachedApiBaseUrl;
+    }
+    cachedApiBaseUrl = window.location.origin;
+    return cachedApiBaseUrl;
+  }
+
+  return '';
+};
+
+const createJsonClient = (): AxiosInstance =>
+  axios.create({
+    ...(CONFIGURED_API_BASE_URL ? { baseURL: CONFIGURED_API_BASE_URL } : {}),
+    withCredentials: true,
+    headers: { 'Content-Type': 'application/json' },
+  });
 
 const withPrefix = (prefix: string, path: string): string => {
   if (path.startsWith('http://') || path.startsWith('https://')) {
@@ -29,26 +60,14 @@ function processQueue(error: unknown, token: string | null): void {
   failedQueue = [];
 }
 
-export const apiClient: AxiosInstance = axios.create({
-  baseURL: API_BASE_URL,
-  withCredentials: true,
-  headers: { 'Content-Type': 'application/json' },
-});
-
-export const fundingClient: AxiosInstance = axios.create({
-  baseURL: API_BASE_URL,
-  withCredentials: true,
-  headers: { 'Content-Type': 'application/json' },
-});
-
-const refreshClient: AxiosInstance = axios.create({
-  baseURL: API_BASE_URL,
-  withCredentials: true,
-  headers: { 'Content-Type': 'application/json' },
-});
+export const apiClient: AxiosInstance = createJsonClient();
+export const fundingClient: AxiosInstance = createJsonClient();
+const refreshClient: AxiosInstance = createJsonClient();
 
 // Request interceptor — attach access token
 apiClient.interceptors.request.use((config) => {
+  config.baseURL = config.baseURL || resolveApiBaseUrl();
+
   if (config.url) {
     config.url = withPrefix(API_V1_PREFIX, config.url);
   }
@@ -71,6 +90,8 @@ apiClient.interceptors.request.use((config) => {
 });
 
 fundingClient.interceptors.request.use((config) => {
+  config.baseURL = config.baseURL || resolveApiBaseUrl();
+
   if (config.url) {
     config.url = withPrefix(API_PREFIX, config.url);
   }
@@ -109,6 +130,7 @@ apiClient.interceptors.response.use(
 
         if (!refreshToken) throw new Error('No refresh token');
 
+        refreshClient.defaults.baseURL = resolveApiBaseUrl();
         const response = await refreshClient.post(withPrefix(API_V1_PREFIX, '/auth/refresh'), { refreshToken });
         const { accessToken: newAccessToken, refreshToken: newRefreshToken } = response.data;
 
