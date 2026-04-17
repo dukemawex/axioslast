@@ -58,6 +58,45 @@ function logInterswitchApiError(context: string, error: unknown): void {
   console.error(`[Interswitch] ${context} failed`, error);
 }
 
+function normalizeBaseUrl(url: string): string {
+  return url.replace(/\/+$/, '');
+}
+
+function buildPassportTokenUrl(baseUrl: string): string {
+  const normalized = normalizeBaseUrl(baseUrl);
+  if (normalized.endsWith('/passport')) {
+    return `${normalized}/oauth/token`;
+  }
+  return `${normalized}/passport/oauth/token`;
+}
+
+function getCheckoutBaseUrlCandidates(): string[] {
+  const candidates = [
+    env.INTERSWITCH_BASE_URL,
+    process.env.BASE_URL,
+    'https://api-gateway.interswitchng.com',
+    'https://sandbox.interswitchng.com',
+  ]
+    .filter((value): value is string => Boolean(value && value.trim()))
+    .map((value) => normalizeBaseUrl(value));
+
+  return Array.from(new Set(candidates));
+}
+
+function getPassportBaseUrlCandidates(): string[] {
+  const candidates = [
+    env.INTERSWITCH_PASSPORT_URL,
+    env.INTERSWITCH_BASE_URL,
+    process.env.BASE_URL,
+    'https://api-gateway.interswitchng.com',
+    'https://sandbox.interswitchng.com',
+  ]
+    .filter((value): value is string => Boolean(value && value.trim()))
+    .map((value) => normalizeBaseUrl(value));
+
+  return Array.from(new Set(candidates));
+}
+
 export async function getAccessToken(): Promise<string> {
   try {
     const cachedToken = await redis.get(TOKEN_CACHE_KEY);
@@ -72,18 +111,42 @@ export async function getAccessToken(): Promise<string> {
     `${env.INTERSWITCH_CLIENT_ID}:${env.INTERSWITCH_CLIENT_SECRET}`
   ).toString('base64');
 
+  const passportBaseUrls = getPassportBaseUrlCandidates();
+
   try {
-    const response = await axios.post<OAuthTokenResponse>(
-      `${env.INTERSWITCH_PASSPORT_URL}/passport/oauth/token`,
-      'grant_type=client_credentials&scope=profile',
-      {
-        timeout: 20000,
-        headers: {
-          Authorization: `Basic ${credentials}`,
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
+    let response: { data: OAuthTokenResponse } | null = null;
+    let lastError: unknown = null;
+
+    for (const passportBaseUrl of passportBaseUrls) {
+      const tokenUrl = buildPassportTokenUrl(passportBaseUrl);
+      try {
+        response = await axios.post<OAuthTokenResponse>(
+          tokenUrl,
+          'grant_type=client_credentials&scope=profile',
+          {
+            timeout: 20000,
+            headers: {
+              Authorization: `Basic ${credentials}`,
+              'Content-Type': 'application/x-www-form-urlencoded',
+            },
+          }
+        );
+        break;
+      } catch (error) {
+        lastError = error;
+        if (axios.isAxiosError(error)) {
+          console.warn('[Interswitch] OAuth attempt failed', {
+            tokenUrl,
+            status: error.response?.status,
+            message: error.message,
+          });
+        }
       }
-    );
+    }
+
+    if (!response) {
+      throw lastError ?? new Error('PAYMENT_INIT_FAILED');
+    }
 
     const token = response.data.access_token;
     const expiresIn = response.data.expires_in ?? 3600;
@@ -116,43 +179,53 @@ export async function initiatePayment(
   const amountInKobo = Math.round(params.amount * 100);
   const token = await getAccessToken();
 
+  const checkoutBaseUrls = getCheckoutBaseUrlCandidates();
   const checkoutEndpointCandidates = [
     '/collections/api/v1/getcheckupurl',
     '/collections/api/v1/getcheckouturl',
+    '/api/v1/getcheckupurl',
+    '/api/v1/getcheckouturl',
   ];
 
   try {
     let response: { data: CheckoutResponse } | null = null;
     let lastError: unknown = null;
 
-    for (const endpoint of checkoutEndpointCandidates) {
-      try {
-        response = await axios.post<CheckoutResponse>(
-          `${env.INTERSWITCH_BASE_URL}${endpoint}`,
-          {
-            merchantCode: env.INTERSWITCH_MERCHANT_CODE,
-            payableCode: env.INTERSWITCH_PAY_ITEM_ID,
-            amount: amountInKobo,
-            redirectUrl: `${env.FRONTEND_URL}/dashboard/deposit/callback`,
-            currencyCode: '566',
-            customerId: params.userId,
-            customerEmail: params.userEmail,
-            transactionReference: reference,
-            description: 'Axios Pay Wallet Deposit',
-          },
-          {
-            timeout: 25000,
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'Content-Type': 'application/json',
+    outer: for (const baseUrl of checkoutBaseUrls) {
+      for (const endpoint of checkoutEndpointCandidates) {
+        const checkoutUrl = `${baseUrl}${endpoint}`;
+        try {
+          response = await axios.post<CheckoutResponse>(
+            checkoutUrl,
+            {
+              merchantCode: env.INTERSWITCH_MERCHANT_CODE,
+              payableCode: env.INTERSWITCH_PAY_ITEM_ID,
+              amount: amountInKobo,
+              redirectUrl: `${env.FRONTEND_URL}/dashboard/deposit/callback`,
+              currencyCode: '566',
+              customerId: params.userId,
+              customerEmail: params.userEmail,
+              transactionReference: reference,
+              description: 'Axios Pay Wallet Deposit',
             },
+            {
+              timeout: 25000,
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json',
+              },
+            }
+          );
+          break outer;
+        } catch (error) {
+          lastError = error;
+          if (axios.isAxiosError(error)) {
+            console.warn('[Interswitch] Checkout attempt failed', {
+              checkoutUrl,
+              status: error.response?.status,
+              message: error.message,
+            });
           }
-        );
-        break;
-      } catch (error) {
-        lastError = error;
-        if (axios.isAxiosError(error) && error.response?.status !== 404) {
-          break;
         }
       }
     }
