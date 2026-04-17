@@ -37,9 +37,7 @@ const allowedOrigins = new Set(
     'http://localhost:3000',
     'http://localhost:8080',
     ...extraAllowedOrigins,
-  ]
-    .map((origin) => (origin ? normalizeOrigin(origin) : null))
-    .filter((origin): origin is string => Boolean(origin))
+  ].filter((origin): origin is string => Boolean(origin))
 );
 
 const vercelPreviewOriginPattern = /^https:\/\/axioslast-web-[a-z0-9-]+\.vercel\.app$/i;

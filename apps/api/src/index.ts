@@ -42,7 +42,7 @@ async function start(): Promise<void> {
     }
 
     // 5. Start server
-    const port = Number(process.env.PORT || env.PORT || 3000);
+    const port = Number(process.env.PORT ?? env.PORT ?? 3000);
     app.listen(port, () => {
       console.log(`🚀 Axios Pay API running on port ${port}`);
       console.log(`   Health: http://localhost:${port}/health`);
