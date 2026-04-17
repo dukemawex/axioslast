@@ -18,3 +18,5 @@ npm-debug.log*
 # Environment files (provide via Railway variables)
 .env
 .env.*
+
+# Prisma is intentionally NOT ignored

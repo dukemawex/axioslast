@@ -1,35 +1,56 @@
-# Stage 1: Build
-FROM node:18-alpine AS builder
+# ---- Builder Stage ----
+FROM node:20-alpine AS builder
 
 WORKDIR /app
 
+RUN apk add --no-cache openssl
+
+# Copy manifests first for caching
 COPY package*.json ./
 COPY apps/api/package*.json ./apps/api/
 COPY tsconfig.base.json ./
 
-WORKDIR /app/apps/api
-COPY apps/api/prisma ./prisma
-RUN npm install
+# Copy Prisma before install so postinstall can run generate reliably
+COPY apps/api/prisma ./apps/api/prisma
 
-COPY apps/api/src ./src
-COPY apps/api/tsconfig.json ./
+# Install all dependencies required for TypeScript build
+RUN npm ci
 
-RUN npm run build
-RUN npm prune --omit=dev
+# Copy service source and build
+COPY apps/api ./apps/api
+RUN npm run build --workspace @axiospay/api
 
-# Stage 2: Production
-FROM node:18-alpine AS runner
+# ---- Production Stage ----
+FROM node:20-alpine AS runner
 
 WORKDIR /app
 
+ENV NODE_ENV=production
+
+RUN apk add --no-cache openssl
+
+# Copy manifests
+COPY package*.json ./
+COPY apps/api/package*.json ./apps/api/
+
+# Copy prisma schema and migrations into final image
+COPY apps/api/prisma ./apps/api/prisma
+
+# Install production dependencies for API workspace
+RUN npm ci --omit=dev --workspace @axiospay/api
+
+WORKDIR /app/apps/api
+
+# Regenerate prisma client in runtime image
+RUN npx prisma generate --schema prisma/schema.prisma
+
+# Copy compiled app artifacts
 COPY --from=builder /app/apps/api/dist ./dist
-COPY --from=builder /app/apps/api/prisma ./prisma
-COPY --from=builder /app/apps/api/node_modules ./node_modules
-COPY apps/api/package*.json ./
-COPY apps/api/start.sh ./
 
-RUN chmod +x start.sh
+# Copy startup script from repository root
+COPY start.sh /app/start.sh
+RUN chmod +x /app/start.sh
 
-EXPOSE 3001
+EXPOSE 3000
 
-CMD ["./start.sh"]
+CMD ["/app/start.sh"]
