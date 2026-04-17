@@ -1,4 +1,5 @@
 import { Response, Router } from 'express';
+import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { prisma } from '../config/prisma';
 import { requireAuth, type AuthRequest } from '../middleware/auth.middleware';
@@ -6,6 +7,11 @@ import { paymentService, PaymentException } from '../services/payment.service';
 import { getAllBalances } from '../services/walletService';
 
 const router = Router();
+const fundingLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 40,
+  message: { success: false, error: 'RATE_LIMIT', message: 'Too many funding requests. Try again shortly.' },
+});
 
 const initiateSchema = z.object({
   amount: z.number().positive(),
@@ -21,9 +27,10 @@ const verifySchema = z.object({
   checkoutResponse: z.unknown().optional(),
 }).refine((value) => Boolean(value.txnRef || value.reference), {
   message: 'txnRef or reference is required',
-  path: ['txnRef'],
+  path: [],
 });
 
+router.use(fundingLimiter);
 router.use(requireAuth);
 
 router.post('/initiate', async (req: AuthRequest, res: Response): Promise<void> => {

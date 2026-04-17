@@ -103,12 +103,23 @@ function generateTransactionRef(): string {
 }
 
 function normalizeRequeryPayload(payload: RequeryResponse) {
+  const pickFirstString = (...values: Array<unknown>): string =>
+    values.find((value): value is string => typeof value === 'string' && value.trim().length > 0) || '';
+
   const responseCode = payload.ResponseCode || payload.responseCode || '';
   const responseDescription = payload.ResponseDescription || payload.responseDescription || '';
   const amount = Number(payload.Amount ?? payload.amount ?? 0);
-  const merchantReference = payload.MerchantReference || payload.merchantReference || payload.TransactionReference || payload.transactionReference || '';
-  const paymentReference = payload.PaymentReference || payload.paymentReference || '';
-  const retrievalReferenceNumber = payload.RetrievalReferenceNumber || payload.retrievalReferenceNumber || '';
+  const merchantReference = pickFirstString(
+    payload.MerchantReference,
+    payload.merchantReference,
+    payload.TransactionReference,
+    payload.transactionReference
+  );
+  const paymentReference = pickFirstString(payload.PaymentReference, payload.paymentReference);
+  const retrievalReferenceNumber = pickFirstString(
+    payload.RetrievalReferenceNumber,
+    payload.retrievalReferenceNumber
+  );
 
   return {
     responseCode,

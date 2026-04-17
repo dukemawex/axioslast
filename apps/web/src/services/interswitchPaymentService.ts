@@ -86,7 +86,9 @@ export async function loadInterswitchInlineScript(mode: 'TEST' | 'LIVE'): Promis
 
   const scriptUrl = resolveScriptUrl(mode);
 
-  const existingScript = document.querySelector(`script[src="${scriptUrl}"]`) as HTMLScriptElement | null;
+  const existingScript = Array.from(document.getElementsByTagName('script')).find(
+    (script) => script.src === scriptUrl
+  ) as HTMLScriptElement | undefined;
   if (existingScript) {
     await new Promise<void>((resolve, reject) => {
       if (window.webpayCheckout) {

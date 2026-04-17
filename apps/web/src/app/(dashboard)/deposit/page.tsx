@@ -11,24 +11,9 @@ import {
   loadInterswitchInlineScript,
   verifyInterswitchFunding,
 } from '@/services/interswitchPaymentService';
+import { inferCheckoutCancelled } from '@/services/interswitchCheckoutUtils';
 
 type PaymentUiState = 'idle' | 'initializing' | 'checkout' | 'verifying' | 'success' | 'failed' | 'unverified' | 'cancelled';
-
-function inferCheckoutCancelled(checkoutResponse: unknown): boolean {
-  if (!checkoutResponse || typeof checkoutResponse !== 'object') return false;
-  const raw = checkoutResponse as Record<string, unknown>;
-
-  const maybeCode =
-    raw.responseCode ??
-    raw.response_code ??
-    raw.respCode ??
-    raw.respcode ??
-    raw.status ??
-    raw.message;
-
-  const text = String(maybeCode || '').toLowerCase();
-  return text.includes('cancel') || text.includes('close');
-}
 
 export default function DepositPage() {
   const user = useAuthStore((state) => state.user);
