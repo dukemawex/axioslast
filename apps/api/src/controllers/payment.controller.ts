@@ -1,4 +1,4 @@
-import { NextFunction, Response } from 'express';
+import { Response } from 'express';
 import { Decimal } from 'decimal.js';
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
@@ -24,7 +24,7 @@ const mergeMetadata = (
   return { ...base, ...update } as Prisma.InputJsonValue;
 };
 
-export async function initiatePayment(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+export async function initiatePayment(req: AuthRequest, res: Response): Promise<void> {
   try {
     const data = initiateSchema.parse(req.body);
 
@@ -75,25 +75,43 @@ export async function initiatePayment(req: AuthRequest, res: Response, next: Nex
       },
     });
   } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unknown payment initiation error';
+
     if (error instanceof z.ZodError) {
       res.status(400).json({ success: false, message: 'Invalid payload', details: error.flatten() });
       return;
     }
 
     if (error instanceof PaymentException) {
+      console.error('[PaymentController] initiatePayment error:', {
+        message,
+        statusCode: error.statusCode,
+        raw: error.raw,
+      });
+
       res.status(error.statusCode).json({
         success: false,
+        error: 'PAYMENT_INITIATION_FAILED',
         message: error.message,
         ...(env.NODE_ENV !== 'production' ? { debug: error.raw } : {}),
       });
       return;
     }
 
-    next(error);
+    console.error('[PaymentController] initiatePayment error:', {
+      message,
+      raw: error,
+    });
+
+    res.status(500).json({
+      success: false,
+      error: 'PAYMENT_INITIATION_FAILED',
+      message,
+    });
   }
 }
 
-export async function verifyPayment(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+export async function verifyPayment(req: AuthRequest, res: Response): Promise<void> {
   try {
     const transactionRef = req.params.transactionRef;
 
@@ -154,15 +172,33 @@ export async function verifyPayment(req: AuthRequest, res: Response, next: NextF
       data: updated,
     });
   } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unknown payment verification error';
+
     if (error instanceof PaymentException) {
+      console.error('[PaymentController] verifyPayment error:', {
+        message,
+        statusCode: error.statusCode,
+        raw: error.raw,
+      });
+
       res.status(error.statusCode).json({
         success: false,
+        error: 'PAYMENT_VERIFICATION_FAILED',
         message: error.message,
         ...(env.NODE_ENV !== 'production' ? { debug: error.raw } : {}),
       });
       return;
     }
 
-    next(error);
+    console.error('[PaymentController] verifyPayment error:', {
+      message,
+      raw: error,
+    });
+
+    res.status(500).json({
+      success: false,
+      error: 'PAYMENT_VERIFICATION_FAILED',
+      message,
+    });
   }
 }

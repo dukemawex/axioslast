@@ -63,30 +63,50 @@ export function errorMiddleware(
   res: Response,
   next: NextFunction
 ): void {
+  if (res.headersSent) {
+    next(err);
+    return;
+  }
+
+  const timestamp = new Date().toISOString();
   const mapped = ERROR_MAP[err.message];
   if (mapped) {
-    res.status(mapped.status).json({ success: false, error: err.message, message: mapped.message });
+    console.error('[Global Error]', {
+      url: req.url,
+      method: req.method,
+      status: mapped.status,
+      message: err.message,
+      timestamp,
+    });
+
+    res.status(mapped.status).json({
+      success: false,
+      error: err.message,
+      message: mapped.message,
+      timestamp,
+    });
     return;
   }
 
   const runtimeError = err as Error & { statusCode?: number; status?: number; raw?: unknown };
   const statusCode = runtimeError.statusCode || runtimeError.status || 500;
-  if (statusCode !== 500) {
-    res.status(statusCode).json({
-      success: false,
-      error: runtimeError.name || 'REQUEST_FAILED',
-      message: runtimeError.message || 'Request failed',
-      ...(process.env.NODE_ENV !== 'production' ? { debug: runtimeError.raw } : {}),
-      timestamp: new Date().toISOString(),
-    });
-    return;
-  }
+  const errorCode = (runtimeError as { code?: string }).code || runtimeError.name || 'INTERNAL_ERROR';
+  const message = runtimeError.message || 'Something went wrong. Please try again.';
 
-  console.error('Unhandled error:', err);
-  res.status(500).json({
+  console.error('[Global Error]', {
+    url: req.url,
+    method: req.method,
+    status: statusCode,
+    message,
+    stack: process.env.NODE_ENV !== 'production' ? runtimeError.stack : undefined,
+    timestamp,
+  });
+
+  res.status(statusCode).json({
     success: false,
-    error: 'INTERNAL_ERROR',
-    message: 'Something went wrong. Please try again.',
-    timestamp: new Date().toISOString(),
+    error: errorCode,
+    message,
+    ...(process.env.NODE_ENV !== 'production' ? { debug: runtimeError.raw } : {}),
+    timestamp,
   });
 }

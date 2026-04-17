@@ -24,6 +24,7 @@ const normalizeOrigin = (value: string): string | null => {
 const defaultClientOrigin = 'https://axioslast-web.vercel.app';
 const configuredClientOrigin = process.env.CLIENT_URL ?? env.CLIENT_URL ?? defaultClientOrigin;
 const clientOrigin = normalizeOrigin(configuredClientOrigin) || defaultClientOrigin;
+const productionClientOrigin = 'https://axioslast-web.vercel.app';
 
 const extraAllowedOrigins = (process.env.CORS_ALLOWED_ORIGINS ?? '')
   .split(',')
@@ -32,9 +33,13 @@ const extraAllowedOrigins = (process.env.CORS_ALLOWED_ORIGINS ?? '')
 
 const allowedOrigins = new Set(
   [
+    productionClientOrigin,
     clientOrigin,
+    env.FRONTEND_URL,
     'http://localhost:3000',
+    'http://localhost:3001',
     'http://localhost:8080',
+    'http://localhost:5173',
     ...extraAllowedOrigins,
   ]
 );
@@ -120,9 +125,9 @@ const logRouteTree = (): void => {
   console.log('📚 Registered routes:\n' + routes.join('\n'));
 };
 
-app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
+app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(compression());
 app.use(morgan('combined'));
 

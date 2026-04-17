@@ -75,33 +75,54 @@ export class PaymentService {
   }
 
   private async getAccessToken(): Promise<string> {
-    const now = Date.now();
-    if (this.accessToken && now < this.tokenExpiry) {
-      return this.accessToken;
-    }
-
-    const credentials = Buffer.from(
-      `${env.INTERSWITCH_CLIENT_ID}:${env.INTERSWITCH_CLIENT_SECRET}`
-    ).toString('base64');
-
     try {
+      const now = Date.now();
+      if (this.accessToken && now < this.tokenExpiry) {
+        return this.accessToken;
+      }
+
+      const credentials = Buffer.from(
+        `${env.INTERSWITCH_CLIENT_ID}:${env.INTERSWITCH_CLIENT_SECRET}`
+      ).toString('base64');
+      const tokenUrl = `${env.INTERSWITCH_BASE_URL}/passport/oauth/token`;
+
+      console.log('[Interswitch] → Fetching token from:', tokenUrl);
+
       const response = await axios.post<TokenResponse>(
-        `${env.INTERSWITCH_BASE_URL}/passport/oauth/token`,
+        tokenUrl,
         'grant_type=client_credentials',
         {
           headers: {
             Authorization: `Basic ${credentials}`,
             'Content-Type': 'application/x-www-form-urlencoded',
           },
-          timeout: 15_000,
+          timeout: 30_000,
         }
       );
 
       this.accessToken = response.data.access_token;
       this.tokenExpiry = now + Math.max((response.data.expires_in - 60) * 1000, 60_000);
+      console.log('[Interswitch] → Token fetch success');
       return this.accessToken;
     } catch (error: unknown) {
-      throw new PaymentException('Unable to obtain Interswitch access token', 502, error);
+      const axiosError = error as {
+        response?: { status?: number; data?: unknown };
+        message?: string;
+      };
+
+      console.error('[Interswitch] ✗ Token fetch failed:', axiosError.message || 'Unknown error');
+      console.error('[Interswitch] ✗ Token fetch details:', {
+        status: axiosError.response?.status,
+        body: axiosError.response?.data,
+      });
+
+      throw new PaymentException(
+        `Interswitch authentication failed [${axiosError.response?.status ?? 'unknown'}]: ${
+          axiosError.message || 'Unable to obtain access token'
+        }`,
+        502,
+        axiosError.response?.data ?? error
+      );
     }
   }
 
@@ -123,35 +144,47 @@ export class PaymentService {
     description: string;
     callbackUrl: string;
   }): Promise<{ transactionRef: string; paymentUrl: string; amountInKobo: number }> {
-    const transactionRef = this.generateTransactionRef();
-    const amountInKobo = Math.round(data.amount * 100);
-    const hash = this.generateHash(transactionRef, amountInKobo);
+    try {
+      console.log('[Interswitch] → Initiating payment, email:', data.email);
 
-    const paymentUrl = new URL(`${env.INTERSWITCH_BASE_URL}/collections/api/v1/pay`);
+      await this.getAccessToken();
 
-    const params: Record<string, string> = {
-      merchantCode: env.INTERSWITCH_MERCHANT_CODE,
-      payItemID: env.INTERSWITCH_PAY_ITEM_ID,
-      amount: amountInKobo.toString(),
-      siteRedirectURL: data.callbackUrl,
-      transactionReference: transactionRef,
-      currencyCode: env.INTERSWITCH_CURRENCY,
-      customerEmail: data.email,
-      customerID: data.customerId,
-      payItemName: data.description,
-      hash,
-      mode: env.NODE_ENV === 'production' ? '00' : 'TEST',
-    };
+      const transactionRef = this.generateTransactionRef();
+      const amountInKobo = Math.round(data.amount * 100);
+      const hash = this.generateHash(transactionRef, amountInKobo);
 
-    Object.entries(params).forEach(([key, value]) => {
-      paymentUrl.searchParams.set(key, value);
-    });
+      const paymentUrl = new URL(`${env.INTERSWITCH_BASE_URL}/collections/api/v1/pay`);
 
-    return {
-      transactionRef,
-      paymentUrl: paymentUrl.toString(),
-      amountInKobo,
-    };
+      const params: Record<string, string> = {
+        merchantCode: env.INTERSWITCH_MERCHANT_CODE,
+        payItemID: env.INTERSWITCH_PAY_ITEM_ID,
+        amount: amountInKobo.toString(),
+        siteRedirectURL: data.callbackUrl,
+        transactionReference: transactionRef,
+        currencyCode: env.INTERSWITCH_CURRENCY,
+        customerEmail: data.email,
+        customerID: data.customerId,
+        payItemName: data.description,
+        hash,
+        mode: env.NODE_ENV === 'production' ? '00' : 'TEST',
+      };
+
+      Object.entries(params).forEach(([key, value]) => {
+        paymentUrl.searchParams.set(key, value);
+      });
+
+      console.log('[Interswitch] → Payment URL built successfully');
+
+      return {
+        transactionRef,
+        paymentUrl: paymentUrl.toString(),
+        amountInKobo,
+      };
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'Unknown payment initiation error';
+      console.error('[Interswitch] ✗ Payment initiation failed:', message);
+      throw new PaymentException(`Payment initiation failed: ${message}`, 502, error);
+    }
   }
 
   async verifyPayment(transactionRef: string, amountInKobo: number): Promise<{
@@ -161,29 +194,39 @@ export class PaymentService {
     amount: number;
     raw: unknown;
   }> {
-    const hash = this.generateHash(transactionRef, amountInKobo);
+    try {
+      console.log('[Interswitch] → Verifying payment, ref:', transactionRef);
 
-    const response = await this.client.get<VerifyResponse>('/collections/api/v1/gettransaction.json', {
-      params: {
-        merchantcode: env.INTERSWITCH_MERCHANT_CODE,
-        transactionreference: transactionRef,
-        amount: amountInKobo,
-      },
-      headers: { hash },
-    });
+      const hash = this.generateHash(transactionRef, amountInKobo);
 
-    const responseCode = response.data.ResponseCode || response.data.responseCode || '96';
-    const description =
-      response.data.ResponseDescription || response.data.responseDescription || 'Unknown response';
-    const amount = Number(response.data.Amount || response.data.amount || amountInKobo);
+      const response = await this.client.get<VerifyResponse>('/collections/api/v1/gettransaction.json', {
+        params: {
+          merchantcode: env.INTERSWITCH_MERCHANT_CODE,
+          transactionreference: transactionRef,
+          amount: amountInKobo,
+        },
+        headers: { hash },
+      });
 
-    return {
-      success: responseCode === '00',
-      responseCode,
-      description,
-      amount,
-      raw: response.data,
-    };
+      const responseCode = response.data.ResponseCode || response.data.responseCode || '96';
+      const description =
+        response.data.ResponseDescription || response.data.responseDescription || 'Unknown response';
+      const amount = Number(response.data.Amount || response.data.amount || amountInKobo);
+
+      console.log('[Interswitch] → Payment verification success');
+
+      return {
+        success: responseCode === '00',
+        responseCode,
+        description,
+        amount,
+        raw: response.data,
+      };
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'Unknown verification error';
+      console.error('[Interswitch] ✗ Payment verification failed:', message);
+      throw new PaymentException(`Payment verification failed: ${message}`, 502, error);
+    }
   }
 }
 
