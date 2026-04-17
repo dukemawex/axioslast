@@ -127,6 +127,10 @@ function mergeMetadata(metadata: unknown, update: Record<string, unknown>): Pris
   return { ...base, ...update } as Prisma.InputJsonValue;
 }
 
+function toJsonValue(value: unknown): Prisma.InputJsonValue {
+  return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
+}
+
 function mapStatus(status: InterswitchFundingStatus): 'success' | 'failed' | 'unverified' | 'pending' {
   if (status === 'SUCCESS') return 'success';
   if (status === 'FAILED') return 'failed';
@@ -306,12 +310,12 @@ export class PaymentService {
             merchantReference: normalized.merchantReference || null,
             paymentReference: normalized.paymentReference || null,
             retrievalReferenceNumber: normalized.retrievalReferenceNumber || null,
-            rawVerifyPayload: {
-              checkoutResponse: input.checkoutResponse ?? null,
-              requeryResponse: verifyRaw,
-            },
-          },
-        });
+          rawVerifyPayload: {
+            checkoutResponse: input.checkoutResponse ?? null,
+            requeryResponse: toJsonValue(verifyRaw),
+          } as Prisma.InputJsonValue,
+        },
+      });
 
         await tx.transaction.updateMany({
           where: {
@@ -365,8 +369,8 @@ export class PaymentService {
           retrievalReferenceNumber: normalized.retrievalReferenceNumber || null,
           rawVerifyPayload: {
             checkoutResponse: input.checkoutResponse ?? null,
-            requeryResponse: verifyRaw,
-          },
+            requeryResponse: toJsonValue(verifyRaw),
+          } as Prisma.InputJsonValue,
           processedAt: new Date(),
         },
       });
