@@ -11,8 +11,9 @@ const envSchema = z.object({
   DATABASE_URL: z.string().min(1),
   REDIS_URL: z.string().min(1).default('redis://127.0.0.1:6379'),
   REDIS_TLS_REJECT_UNAUTHORIZED: z.coerce.boolean().default(false),
-  JWT_ACCESS_SECRET: z.string().min(32).default(generatedAccessSecret),
-  JWT_REFRESH_SECRET: z.string().min(32).default(generatedRefreshSecret),
+  JWT_SECRET: z.string().min(32).optional(),
+  JWT_ACCESS_SECRET: z.string().min(32).optional(),
+  JWT_REFRESH_SECRET: z.string().min(32).optional(),
   JWT_ACCESS_EXPIRY: z.string().default('15m'),
   JWT_REFRESH_EXPIRY_DAYS: z.coerce.number().default(30),
   BASE_URL: z.string().url().default('https://api-gateway.interswitchng.com'),
@@ -45,6 +46,11 @@ const envSchema = z.object({
     .url()
     .default('http://localhost:3000')
     .transform((value) => new URL(value).origin),
+  CLIENT_URL: z
+    .string()
+    .url()
+    .optional()
+    .transform((value) => (value ? new URL(value).origin : undefined)),
   ENCRYPTION_KEY: z.string().min(32).default(crypto.randomBytes(32).toString('hex')),
   CRON_ENABLED: z.coerce.boolean().default(true),
   ADMIN_EMAIL: z.string().email().default('admin@example.com'),
@@ -65,6 +71,16 @@ if (!result.success) {
   Object.entries(errors).forEach(([key, messages]) => {
     console.error(`  ${key}: ${messages?.join(', ')}`);
   });
+  process.exit(1);
+}
+
+if (
+  result.data.NODE_ENV === 'production' &&
+  !result.data.JWT_SECRET &&
+  !result.data.JWT_ACCESS_SECRET &&
+  !result.data.JWT_REFRESH_SECRET
+) {
+  console.error('❌ JWT_SECRET (or JWT_ACCESS_SECRET/JWT_REFRESH_SECRET) must be set in production.');
   process.exit(1);
 }
 
@@ -105,8 +121,12 @@ if (missingKeys.length > 0) {
   );
 }
 
-  const normalizedEnv = {
+const normalizedEnv = {
   ...result.data,
+  JWT_ACCESS_SECRET:
+    result.data.JWT_ACCESS_SECRET ?? result.data.JWT_SECRET ?? generatedAccessSecret,
+  JWT_REFRESH_SECRET:
+    result.data.JWT_REFRESH_SECRET ?? result.data.JWT_SECRET ?? generatedRefreshSecret,
   // BASE_URL is kept for requested .env compatibility, while INTERSWITCH_BASE_URL
   // is the canonical key consumed by services in this codebase.
   INTERSWITCH_BASE_URL: result.data.INTERSWITCH_BASE_URL || result.data.BASE_URL,

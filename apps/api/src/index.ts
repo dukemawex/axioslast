@@ -42,9 +42,12 @@ async function start(): Promise<void> {
     }
 
     // 5. Start server
-    app.listen(env.PORT, () => {
-      console.log(`🚀 Axios Pay API running on port ${env.PORT}`);
-      console.log(`   Health: http://localhost:${env.PORT}/health`);
+    // Prefer Railway-injected PORT at runtime, with validated env/default fallback.
+    const railwayPort = Number(process.env.PORT);
+    const port = Number.isFinite(railwayPort) && railwayPort > 0 ? railwayPort : env.PORT || 3000;
+    app.listen(port, () => {
+      console.log(`🚀 Axios Pay API running on port ${port}`);
+      console.log(`   Health: http://localhost:${port}/health`);
       console.log(`   Environment: ${env.NODE_ENV}`);
     });
 
