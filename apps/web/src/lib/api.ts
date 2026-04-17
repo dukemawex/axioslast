@@ -223,6 +223,11 @@ export const api = {
     generatePaycode: (data: unknown) => apiClient.post('/wallets/paycodes', data),
     listPaycodes: () => apiClient.get('/wallets/paycodes'),
   },
+  payments: {
+    initiate: (data: { amount: number; email: string; customerId: string; description?: string }) =>
+      apiClient.post('/payments/initiate', data),
+    verify: (transactionRef: string) => apiClient.post(`/payments/verify/${transactionRef}`),
+  },
   rates: {
     getAll: () => apiClient.get('/rates'),
     getRate: (from: string, to: string) => apiClient.get(`/rates/${from}/${to}`),

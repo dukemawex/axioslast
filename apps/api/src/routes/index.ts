@@ -12,6 +12,7 @@ import transfersRoutes from './transfers.routes';
 import paycodesRoutes from './paycodes.routes';
 import kycRoutes from './kyc.routes';
 import otpRoutes from './otp.routes';
+import paymentsRoutes from './payments.routes';
 
 const router = Router();
 
@@ -28,5 +29,6 @@ router.use('/transfers', transfersRoutes);
 router.use('/paycodes', paycodesRoutes);
 router.use('/kyc', kycRoutes);
 router.use('/otp', otpRoutes);
+router.use('/payments', paymentsRoutes);
 
 export default router;

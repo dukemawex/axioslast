@@ -69,6 +69,24 @@ export function errorMiddleware(
     return;
   }
 
+  const runtimeError = err as Error & { statusCode?: number; status?: number; raw?: unknown };
+  const statusCode = runtimeError.statusCode || runtimeError.status || 500;
+  if (statusCode !== 500) {
+    res.status(statusCode).json({
+      success: false,
+      error: runtimeError.name || 'REQUEST_FAILED',
+      message: runtimeError.message || 'Request failed',
+      ...(process.env.NODE_ENV !== 'production' ? { debug: runtimeError.raw } : {}),
+      timestamp: new Date().toISOString(),
+    });
+    return;
+  }
+
   console.error('Unhandled error:', err);
-  res.status(500).json({ success: false, error: 'INTERNAL_ERROR', message: 'Something went wrong. Please try again.' });
+  res.status(500).json({
+    success: false,
+    error: 'INTERNAL_ERROR',
+    message: 'Something went wrong. Please try again.',
+    timestamp: new Date().toISOString(),
+  });
 }

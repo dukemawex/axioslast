@@ -10,10 +10,16 @@ import { Card } from '@/components/ui/Card';
 type DepositStatus = 'PAID' | 'PENDING' | 'FAILED';
 
 interface VerifyResponse {
-  status: DepositStatus;
-  amount: string;
-  currency: string;
-  createdAt: string;
+  success?: boolean;
+  status?: DepositStatus;
+  amount?: string;
+  currency?: string;
+  createdAt?: string;
+  data?: {
+    toAmount?: string;
+    toCurrency?: string;
+    status?: string;
+  };
 }
 
 function CallbackContent() {
@@ -39,11 +45,12 @@ function CallbackContent() {
     setLoading(true);
     setError('');
     try {
-      const response = await api.wallets.verifyDeposit(txnRef);
+      const response = await api.payments.verify(txnRef);
       const data = response.data as VerifyResponse;
-      setStatus(data.status);
-      setAmount(data.amount);
-      setCurrency(data.currency);
+      const normalizedStatus = data?.status || (data.success ? 'PAID' : 'FAILED');
+      setStatus(normalizedStatus as DepositStatus);
+      setAmount(data?.amount || data?.data?.toAmount || '0.00');
+      setCurrency(data?.currency || data?.data?.toCurrency || 'NGN');
       return data;
     } catch (err: unknown) {
       const e = err as { response?: { data?: { message?: string } }; message?: string };

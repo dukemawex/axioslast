@@ -54,9 +54,11 @@ export function DepositView() {
     setIsLaunchingCheckout(true);
 
     try {
-      const response = await api.wallets.initiateDeposit({
+      const response = await api.payments.initiate({
         amount: parsedAmount,
-        currency: sourceCurrency,
+        email: user?.email || '',
+        customerId: user?.id || '',
+        description: `Wallet funding (${sourceCurrency})`,
       });
 
       const paymentUrl = response.data?.paymentUrl as string | undefined;

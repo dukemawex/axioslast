@@ -70,13 +70,15 @@ export default function DepositPage() {
     setMessage('Preparing secure Interswitch checkout...');
 
     try {
-      const result = await api.wallets.initiateDeposit({
+      const result = await api.payments.initiate({
         amount: parsedAmount,
-        currency: selectedCurrency,
+        email: email.trim(),
+        customerId: user?.id || '',
+        description: `Wallet funding (${selectedCurrency})`,
       });
 
       const paymentUrl = result.data?.paymentUrl as string | undefined;
-      const reference = result.data?.reference as string | undefined;
+      const reference = result.data?.transactionRef as string | undefined;
 
       if (!paymentUrl || !reference) {
         throw new Error('Unable to initialize payment with Interswitch.');

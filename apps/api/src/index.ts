@@ -1,10 +1,12 @@
-import './config/env'; // Validate env first
+import { validateEnv } from './config/validate-env';
 import { prisma } from './config/prisma';
 import { checkRedisHealth, connectRedis, redis } from './config/redis';
 import { env } from './config/env';
 import app from './app';
 import { refreshAllRates } from './services/rates.service';
 import { processRecurring } from './services/recurring.service';
+
+validateEnv();
 
 async function start(): Promise<void> {
   try {
