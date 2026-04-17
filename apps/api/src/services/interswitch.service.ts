@@ -62,8 +62,20 @@ function normalizeBaseUrl(url: string): string {
   return url.replace(/\/+$/, '');
 }
 
+function isInterswitchHost(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host.includes('interswitch');
+  } catch {
+    return false;
+  }
+}
+
 function buildPassportTokenUrl(baseUrl: string): string {
   const normalized = normalizeBaseUrl(baseUrl);
+  if (normalized.endsWith('/passport/oauth/token') || normalized.endsWith('/oauth/token')) {
+    return normalized;
+  }
   if (normalized.endsWith('/passport')) {
     return `${normalized}/oauth/token`;
   }
@@ -73,11 +85,11 @@ function buildPassportTokenUrl(baseUrl: string): string {
 function getCheckoutBaseUrlCandidates(): string[] {
   const candidates = [
     env.INTERSWITCH_BASE_URL,
-    process.env.BASE_URL,
     'https://api-gateway.interswitchng.com',
     'https://sandbox.interswitchng.com',
   ]
     .filter((value): value is string => Boolean(value && value.trim()))
+    .filter((value) => isInterswitchHost(value))
     .map((value) => normalizeBaseUrl(value));
 
   return Array.from(new Set(candidates));
@@ -87,11 +99,11 @@ function getPassportBaseUrlCandidates(): string[] {
   const candidates = [
     env.INTERSWITCH_PASSPORT_URL,
     env.INTERSWITCH_BASE_URL,
-    process.env.BASE_URL,
     'https://api-gateway.interswitchng.com',
     'https://sandbox.interswitchng.com',
   ]
     .filter((value): value is string => Boolean(value && value.trim()))
+    .filter((value) => isInterswitchHost(value))
     .map((value) => normalizeBaseUrl(value));
 
   return Array.from(new Set(candidates));
