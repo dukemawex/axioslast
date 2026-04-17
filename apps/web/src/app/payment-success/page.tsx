@@ -2,57 +2,71 @@
 
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { api } from '@/lib/api';
+import { verifyInterswitchFunding } from '@/services/interswitchPaymentService';
+
+type VerifyState = 'verifying' | 'success' | 'failed' | 'pending';
 
 function PaymentSuccessContent() {
   const searchParams = useSearchParams();
-  const [balance, setBalance] = useState<number | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [state, setState] = useState<VerifyState>('verifying');
+  const [message, setMessage] = useState('Verifying payment securely...');
 
-  const email = useMemo(
-    () => searchParams.get('email') || 'demo.user@example.com',
+  const txnRef = useMemo(
+    () => searchParams.get('txnref') || searchParams.get('ref') || '',
     [searchParams]
   );
 
   useEffect(() => {
     let active = true;
 
-    async function fetchBalance() {
-      setLoading(true);
-      setError('');
+    async function verify() {
+      if (!txnRef) {
+        setState('failed');
+        setMessage('Missing transaction reference. Please verify from your dashboard.');
+        return;
+      }
 
       try {
-        const response = await api.funding.getWalletBalance(email);
+        const result = await verifyInterswitchFunding({ txnRef });
         if (!active) return;
-        setBalance(Number(response.data?.balance ?? 0));
+
+        if (result.status === 'success') {
+          setState('success');
+          setMessage('Payment verified and wallet credited successfully.');
+          return;
+        }
+
+        if (result.status === 'unverified' || result.status === 'pending') {
+          setState('pending');
+          setMessage('Payment is pending confirmation. Please retry shortly.');
+          return;
+        }
+
+        setState('failed');
+        setMessage(result.message || 'Payment verification failed.');
       } catch (err: unknown) {
         if (!active) return;
         const e = err as { response?: { data?: { message?: string } }; message?: string };
-        setError(e?.response?.data?.message || e?.message || 'Failed to fetch wallet balance.');
-      } finally {
-        if (active) setLoading(false);
+        setState('failed');
+        setMessage(e?.response?.data?.message || e?.message || 'Unable to verify payment.');
       }
     }
 
-    void fetchBalance();
+    void verify();
 
     return () => {
       active = false;
     };
-  }, [email]);
+  }, [txnRef]);
 
   return (
     <main className="max-w-md mx-auto p-6 space-y-4">
-      <h1 className="text-2xl font-semibold text-success">Payment Successful</h1>
-      <p className="text-sm text-text-secondary">Your wallet has been updated after confirmation.</p>
-      <p className="text-xs text-text-muted break-all">Wallet owner: {email}</p>
-
-      {loading && <p className="text-sm text-text-secondary">Fetching latest wallet balance...</p>}
-      {error && <p className="text-sm text-error">{error}</p>}
-      {balance !== null && !loading && (
-        <p className="text-lg font-medium">Updated Balance: ₦{balance.toFixed(2)}</p>
-      )}
+      <h1 className="text-2xl font-semibold text-success">
+        {state === 'success' ? 'Payment Verified' : state === 'verifying' ? 'Verifying Payment' : 'Payment Status'}
+      </h1>
+      <p className="text-sm text-text-secondary">Wallet funding is only confirmed after backend requery verification.</p>
+      <p className="text-xs text-text-muted break-all">Reference: {txnRef || 'N/A'}</p>
+      <p className="text-sm text-text-primary">{message}</p>
     </main>
   );
 }

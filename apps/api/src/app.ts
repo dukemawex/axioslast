@@ -6,7 +6,6 @@ import morgan from 'morgan';
 import { env } from './config/env';
 import { errorMiddleware } from './middleware/error.middleware';
 import apiRoutes from './routes/index';
-import walletFundingRoutes from './routes/wallet-funding.routes';
 import fundingRoutes from './routes/funding';
 import transfersRoutes from './routes/transfers.routes';
 
@@ -149,7 +148,6 @@ app.get('/', (_req: Request, res: Response) => {
 });
 
 app.use('/api/v1', apiRoutes);
-app.use('/api', walletFundingRoutes);
 app.use('/api/funding', fundingRoutes);
 app.use('/api/transfers', transfersRoutes);
 logRouteTree();

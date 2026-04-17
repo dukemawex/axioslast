@@ -80,24 +80,25 @@ export async function verifyPaymentStatus(reference: string): Promise<{ status: 
  */
 export async function fundWalletViaGateway(params: {
   amount: number;
-  email: string;
-}): Promise<{ transactionReference: string; paymentUrl: string }> {
-  const response = await fundingClient.post('/wallet-funding/fund-wallet', params);
+  email?: string;
+  fullName?: string;
+  name?: string;
+}): Promise<{ transactionReference: string; amountMinor: number }> {
+  const response = await fundingClient.post('/funding/initiate', params);
   return {
-    transactionReference: response.data.transactionReference,
-    paymentUrl: response.data.paymentUrl,
+    transactionReference: response.data?.data?.txnRef,
+    amountMinor: response.data?.data?.amountMinor,
   };
 }
 
 /**
- * Get wallet balance after funding
+ * Verify wallet funding status
  */
-export async function getWalletBalance(email: string): Promise<{ balance: number }> {
-  const response = await fundingClient.get('/wallet-funding/wallet-balance', {
-    params: { email },
+export async function getWalletBalance(reference: string): Promise<{ status: string }> {
+  const response = await fundingClient.post('/funding/verify', {
+    txnRef: reference,
   });
   return {
-    balance: Number(response.data.balance ?? 0),
+    status: response.data?.data?.status ?? 'pending',
   };
 }
-

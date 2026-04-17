@@ -224,9 +224,18 @@ export const api = {
     listPaycodes: () => apiClient.get('/wallets/paycodes'),
   },
   payments: {
-    initiate: (data: { amount: number; email: string; customerId: string; description?: string }) =>
-      apiClient.post('/payments/initiate', data),
-    verify: (transactionRef: string) => apiClient.post(`/payments/verify/${transactionRef}`),
+    initiateInterswitch: (data: {
+      amount: number;
+      email: string;
+      fullName?: string;
+      name?: string;
+      userId?: string;
+    }) => apiClient.post('/payments/interswitch/init', data),
+    verifyInterswitch: (data: {
+      txnRef: string;
+      expectedAmountMinor?: number;
+      checkoutResponse?: unknown;
+    }) => apiClient.post('/payments/interswitch/verify', data),
   },
   rates: {
     getAll: () => apiClient.get('/rates'),
@@ -267,10 +276,10 @@ export const api = {
       apiClient.post('/otp/resend', data),
   },
   funding: {
-    fundWallet: (data: { amount: number; email: string }) =>
-      fundingClient.post('/fund-wallet', data),
-    getWalletBalance: (email: string) =>
-      fundingClient.get('/wallet-balance', { params: { email } }),
+    fundWallet: (data: { amount: number; email?: string; fullName?: string; name?: string }) =>
+      fundingClient.post('/funding/initiate', data),
+    verifyFunding: (data: { txnRef?: string; reference?: string; expectedAmountMinor?: number; checkoutResponse?: unknown }) =>
+      fundingClient.post('/funding/verify', data),
   },
 };
 

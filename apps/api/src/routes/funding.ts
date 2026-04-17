@@ -1,289 +1,146 @@
-import { Request, Response, Router } from 'express';
-import axios from 'axios';
-import { v4 as uuidv4 } from 'uuid';
+import { Response, Router } from 'express';
+import { z } from 'zod';
 import { prisma } from '../config/prisma';
-import { getInterswitchToken } from '../services/interswitchAuth';
-import { creditWallet, getAllBalances } from '../services/walletService';
+import { requireAuth, type AuthRequest } from '../middleware/auth.middleware';
+import { paymentService, PaymentException } from '../services/payment.service';
+import { getAllBalances } from '../services/walletService';
 
 const router = Router();
 
-const PAYMENT_BASE =
-  process.env.INTERSWITCH_ENV === 'live'
-    ? 'https://api.interswitchng.com'
-    : 'https://sandbox.interswitchng.com';
+const initiateSchema = z.object({
+  amount: z.number().positive(),
+  email: z.string().email().optional(),
+  fullName: z.string().trim().min(2).max(120).optional(),
+  name: z.string().trim().min(2).max(120).optional(),
+});
 
-type FundingCurrency = 'NGN' | 'KES' | 'UGX' | 'GHS' | 'ZAR';
-type FundingCountry = 'NG' | 'KE' | 'UG' | 'GH' | 'SA';
+const verifySchema = z.object({
+  txnRef: z.string().trim().min(1).optional(),
+  reference: z.string().trim().min(1).optional(),
+  expectedAmountMinor: z.number().int().positive().optional(),
+  checkoutResponse: z.unknown().optional(),
+}).refine((value) => Boolean(value.txnRef || value.reference), {
+  message: 'txnRef or reference is required',
+  path: ['txnRef'],
+});
 
-const COUNTRY_ALIASES: Record<string, FundingCountry> = {
-  ZA: 'SA',
-};
+router.use(requireAuth);
 
-const COUNTRY_TO_CURRENCY: Record<FundingCountry, FundingCurrency> = {
-  NG: 'NGN',
-  KE: 'KES',
-  UG: 'UGX',
-  GH: 'GHS',
-  SA: 'ZAR',
-};
-
-const CURRENCY_TO_COUNTRY: Record<FundingCurrency, FundingCountry> = {
-  NGN: 'NG',
-  KES: 'KE',
-  UGX: 'UG',
-  GHS: 'GH',
-  ZAR: 'SA',
-};
-
-const CURRENCY_CODE_TO_NUMERIC: Record<FundingCurrency, string> = {
-  NGN: '566',
-  KES: '404',
-  UGX: '800',
-  GHS: '936',
-  ZAR: '710',
-};
-
-const MIN_AMOUNTS: Record<FundingCurrency, number> = {
-  NGN: 100,
-  KES: 50,
-  UGX: 500,
-  GHS: 5,
-  ZAR: 20,
-};
-
-function normalizeCurrency(currency?: string): FundingCurrency {
-  const normalized = (currency || 'NGN').toUpperCase();
-  if (!['NGN', 'KES', 'UGX', 'GHS', 'ZAR'].includes(normalized)) {
-    throw new Error('UNSUPPORTED_CURRENCY');
-  }
-  return normalized as FundingCurrency;
-}
-
-function normalizeCountry(country?: string): FundingCountry {
-  const uppercased = (country || '').toUpperCase();
-  const normalized = COUNTRY_ALIASES[uppercased] ?? uppercased;
-  if (!['NG', 'KE', 'UG', 'GH', 'SA'].includes(normalized)) {
-    throw new Error('UNSUPPORTED_COUNTRY');
-  }
-  return normalized as FundingCountry;
-}
-
-function resolveFundingCountryAndCurrency(params: {
-  countryCode?: string;
-  currency?: string;
-  fallbackCountry?: string | null;
-  fallbackCurrency?: string | null;
-}): { countryCode: FundingCountry; currency: FundingCurrency } {
-  const hasCountry = Boolean(params.countryCode?.trim());
-  const hasCurrency = Boolean(params.currency?.trim());
-
-  if (hasCountry && hasCurrency) {
-    const countryCode = normalizeCountry(params.countryCode);
-    const currency = normalizeCurrency(params.currency);
-    if (COUNTRY_TO_CURRENCY[countryCode] !== currency) {
-      throw new Error('COUNTRY_CURRENCY_MISMATCH');
-    }
-    return { countryCode, currency };
-  }
-
-  if (hasCountry) {
-    const countryCode = normalizeCountry(params.countryCode);
-    return { countryCode, currency: COUNTRY_TO_CURRENCY[countryCode] };
-  }
-
-  if (hasCurrency) {
-    const currency = normalizeCurrency(params.currency);
-    return { countryCode: CURRENCY_TO_COUNTRY[currency], currency };
-  }
-
-  if (params.fallbackCurrency?.trim()) {
-    const currency = normalizeCurrency(params.fallbackCurrency);
-    return { countryCode: CURRENCY_TO_COUNTRY[currency], currency };
-  }
-
-  if (params.fallbackCountry?.trim()) {
-    const countryCode = normalizeCountry(params.fallbackCountry);
-    return { countryCode, currency: COUNTRY_TO_CURRENCY[countryCode] };
-  }
-
-  return { countryCode: 'NG', currency: 'NGN' };
-}
-
-router.post('/initiate', async (req: Request, res: Response): Promise<void> => {
-  const { userId, amount } = req.body as { userId?: string; amount?: number };
-
-  if (!userId || !amount || amount <= 0) {
-    res.status(400).json({ error: 'userId and a positive amount are required.' });
-    return;
-  }
-
+router.post('/initiate', async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const reference = `FUND-${uuidv4().slice(0, 8).toUpperCase()}-${Date.now()}`;
+    const payload = initiateSchema.parse(req.body);
+
     const user = await prisma.user.findUnique({
-      where: { id: userId },
-      select: {
-        email: true,
-        country: true,
-        currency: true,
-        termsAccepted: true,
-        kycStatus: true,
-        isFrozen: true,
-      },
-    });
-    if (!user) {
-      res.status(404).json({ error: 'User not found.' });
-      return;
-    }
-
-    if (user.isFrozen) {
-      res.status(403).json({ error: 'Account is frozen.' });
-      return;
-    }
-
-    if (!user.termsAccepted) {
-      res.status(403).json({ error: 'Terms must be accepted before funding.' });
-      return;
-    }
-
-    if (!['SUBMITTED', 'APPROVED'].includes(user.kycStatus)) {
-      res.status(403).json({ error: 'KYC is required before funding.' });
-      return;
-    }
-
-    let resolved: { countryCode: FundingCountry; currency: FundingCurrency };
-    try {
-      resolved = resolveFundingCountryAndCurrency({
-        countryCode: (req.body as { countryCode?: string }).countryCode,
-        currency: (req.body as { currency?: string }).currency,
-        fallbackCountry: user.country,
-        fallbackCurrency: user.currency,
-      });
-    } catch {
-      res.status(400).json({ error: 'Unsupported country/currency combination.' });
-      return;
-    }
-
-    const { countryCode, currency } = resolved;
-
-    if (amount < MIN_AMOUNTS[currency]) {
-      res.status(400).json({
-        error: `Minimum funding amount for ${currency} is ${MIN_AMOUNTS[currency]}.`,
-      });
-      return;
-    }
-
-    await prisma.transaction.create({
-      data: {
-        userId,
-        type: 'DEPOSIT',
-        status: 'PENDING',
-        fromCurrency: currency,
-        toCurrency: currency,
-        fromAmount: amount,
-        toAmount: amount,
-        exchangeRate: 1,
-        fee: 0,
-        reference,
-        narration: `Wallet funding - ${currency}`,
-        metadata: { initiatedAt: new Date().toISOString(), flow: 'funding', countryCode },
-      },
+      where: { id: req.userId },
+      select: { email: true, firstName: true, lastName: true },
     });
 
-    const token = await getInterswitchToken();
+    if (!user || !req.userId) {
+      res.status(404).json({ success: false, error: 'USER_NOT_FOUND', message: 'User not found' });
+      return;
+    }
 
-    const { data } = await axios.post(
-      `${PAYMENT_BASE}/api/v2/quickteller/payments/initiate`,
-      {
-        amount: amount * 100,
-        currencyCode: CURRENCY_CODE_TO_NUMERIC[currency],
-        merchantCode: process.env.INTERSWITCH_MERCHANT_CODE,
-        payableCode: process.env.INTERSWITCH_PAYABLE_CODE,
-        customerId: user.email,
-        transactionReference: reference,
-        countryCode,
-        redirectUrl: `${process.env.FRONTEND_URL}/wallet/fund/callback?ref=${reference}`,
-      },
-      {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      }
-    );
+    const fullName =
+      payload.fullName ||
+      payload.name ||
+      `${user.firstName || ''} ${user.lastName || ''}`.trim() ||
+      user.email;
+
+    const result = await paymentService.initializeInterswitchPayment({
+      userId: req.userId,
+      email: payload.email || user.email,
+      fullName,
+      amountMajor: payload.amount,
+      currency: '566',
+    });
 
     res.status(200).json({
-      reference,
-      redirectUrl: data.redirectUrl,
-      transactionReference: reference,
+      success: true,
+      data: result,
     });
   } catch (error) {
-    const err = error as { response?: { data?: unknown }; message?: string };
-    console.error('[Funding Initiate]', err.response?.data || err.message);
-    res.status(500).json({ error: 'Failed to initiate funding.' });
+    if (error instanceof z.ZodError) {
+      res.status(400).json({
+        success: false,
+        error: 'VALIDATION_ERROR',
+        message: 'Invalid request payload',
+        details: error.flatten(),
+      });
+      return;
+    }
+
+    if (error instanceof PaymentException) {
+      res.status(error.statusCode).json({
+        success: false,
+        error: error.code,
+        message: error.message,
+      });
+      return;
+    }
+
+    res.status(500).json({
+      success: false,
+      error: 'PAYMENT_INIT_ERROR',
+      message: error instanceof Error ? error.message : 'Failed to initialize funding',
+    });
   }
 });
 
-router.post('/verify', async (req: Request, res: Response): Promise<void> => {
-  const { reference } = req.body as { reference?: string };
-  if (!reference) {
-    res.status(400).json({ error: 'reference is required.' });
+router.post('/verify', async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const payload = verifySchema.parse(req.body);
+    const txnRef = payload.txnRef || payload.reference;
+
+    const result = await paymentService.verifyInterswitchPayment({
+      userId: req.userId!,
+      txnRef: txnRef!,
+      expectedAmountMinor: payload.expectedAmountMinor,
+      checkoutResponse: payload.checkoutResponse,
+    });
+
+    res.status(200).json({
+      success: result.success,
+      data: result,
+    });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      res.status(400).json({
+        success: false,
+        error: 'VALIDATION_ERROR',
+        message: 'Invalid request payload',
+        details: error.flatten(),
+      });
+      return;
+    }
+
+    if (error instanceof PaymentException) {
+      res.status(error.statusCode).json({
+        success: false,
+        error: error.code,
+        message: error.message,
+      });
+      return;
+    }
+
+    res.status(500).json({
+      success: false,
+      error: 'PAYMENT_VERIFY_ERROR',
+      message: error instanceof Error ? error.message : 'Verification failed',
+    });
+  }
+});
+
+router.get('/balance/:userId', async (req: AuthRequest, res: Response): Promise<void> => {
+  if (!req.userId || req.params.userId !== req.userId) {
+    res.status(403).json({ success: false, error: 'FORBIDDEN', message: 'Not allowed' });
     return;
   }
 
-  try {
-    const token = await getInterswitchToken();
-    const { data } = await axios.get(
-      `${PAYMENT_BASE}/api/v2/quickteller/payments/requery?transactionReference=${reference}`,
-      { headers: { Authorization: `Bearer ${token}` } }
-    );
-
-    const transaction = await prisma.transaction.findUnique({ where: { reference } });
-    if (!transaction) {
-      res.status(404).json({ error: 'Transaction not found.' });
-      return;
-    }
-
-    if (data.responseCode === '00' && transaction.status === 'PENDING') {
-      await prisma.transaction.update({
-        where: { reference },
-        data: {
-          status: 'COMPLETED',
-          metadata: {
-            ...(transaction.metadata && typeof transaction.metadata === 'object' && !Array.isArray(transaction.metadata)
-              ? (transaction.metadata as Record<string, unknown>)
-              : {}),
-            confirmedAt: new Date().toISOString(),
-          },
-        },
-      });
-
-      await creditWallet(transaction.userId, transaction.toCurrency as FundingCurrency, Number(transaction.toAmount));
-    } else if (data.responseCode !== '00' && transaction.status === 'PENDING') {
-      await prisma.transaction.update({
-        where: { reference },
-        data: { status: 'FAILED' },
-      });
-    }
-
-    res.status(200).json({
-      status: data.responseCode === '00' ? 'SUCCESS' : 'FAILED',
-      amount: Number(transaction.toAmount),
-      currency: transaction.toCurrency,
-      reference,
-    });
-  } catch (error) {
-    const err = error as { response?: { data?: unknown }; message?: string };
-    console.error('[Funding Verify]', err.response?.data || err.message);
-    res.status(500).json({ error: 'Verification failed.' });
-  }
-});
-
-router.get('/balance/:userId', async (req: Request, res: Response): Promise<void> => {
   try {
     const balances = await getAllBalances(req.params.userId);
     res.status(200).json({ balances });
   } catch {
-    res.status(500).json({ error: 'Could not fetch balance.' });
+    res.status(500).json({ success: false, error: 'BALANCE_FETCH_ERROR', message: 'Could not fetch balance' });
   }
 });
 

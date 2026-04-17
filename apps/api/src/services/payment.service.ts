@@ -1,228 +1,445 @@
-import axios, { AxiosInstance } from 'axios';
+import axios from 'axios';
 import crypto from 'crypto';
+import { Decimal } from 'decimal.js';
+import type { InterswitchFundingStatus, Prisma } from '@prisma/client';
+import { prisma } from '../config/prisma';
 import { env } from '../config/env';
-
-interface TokenResponse {
-  access_token: string;
-  expires_in: number;
-}
-
-interface VerifyResponse {
-  ResponseCode?: string;
-  ResponseDescription?: string;
-  Amount?: number | string;
-  responseCode?: string;
-  responseDescription?: string;
-  amount?: number | string;
-}
 
 export class PaymentException extends Error {
   public statusCode: number;
+  public code: string;
   public raw?: unknown;
 
-  constructor(message: string, statusCode = 502, raw?: unknown) {
+  constructor(message: string, statusCode = 502, code = 'PAYMENT_ERROR', raw?: unknown) {
     super(message);
     this.name = 'PaymentException';
     this.statusCode = statusCode;
+    this.code = code;
     this.raw = raw;
   }
 }
 
+interface InitPaymentInput {
+  userId: string;
+  email: string;
+  fullName: string;
+  amountMajor: number;
+  currency?: string;
+}
+
+interface VerifyPaymentInput {
+  userId: string;
+  txnRef: string;
+  expectedAmountMinor?: number;
+  checkoutResponse?: unknown;
+}
+
+interface RequeryResponse {
+  ResponseCode?: string;
+  ResponseDescription?: string;
+  Amount?: number | string;
+  MerchantReference?: string;
+  TransactionReference?: string;
+  PaymentReference?: string;
+  RetrievalReferenceNumber?: string;
+  responseCode?: string;
+  responseDescription?: string;
+  amount?: number | string;
+  merchantReference?: string;
+  transactionReference?: string;
+  paymentReference?: string;
+  retrievalReferenceNumber?: string;
+}
+
+export interface InitPaymentResult {
+  merchantCode: string;
+  payItemId: string;
+  payItemName: string;
+  txnRef: string;
+  amountMinor: number;
+  currency: string;
+  mode: 'TEST' | 'LIVE';
+  redirectUrl: string;
+}
+
+export interface VerifyPaymentResult {
+  success: boolean;
+  status: 'success' | 'failed' | 'unverified' | 'pending';
+  message: string;
+  txnRef: string;
+  amountMinor: number;
+  amountMajor: number;
+  currency: string;
+  wasAlreadyProcessed: boolean;
+  providerResponseCode?: string;
+  providerResponseDescription?: string;
+  paymentReference?: string;
+  retrievalReferenceNumber?: string;
+}
+
+const VERIFY_PATH = '/collections/api/v1/gettransaction.json';
+
+const INTEGRATION_MODE = env.INTERSWITCH_MODE;
+
+const VERIFY_BASE_URL =
+  INTEGRATION_MODE === 'LIVE'
+    ? 'https://webpay.interswitchng.com'
+    : 'https://qa.interswitchng.com';
+
+const sanitizeCurrencyNumericCode = (raw?: string): string => {
+  const cleaned = (raw || '').trim();
+  return /^\d{3}$/.test(cleaned) ? cleaned : '566';
+};
+
+const CURRENCY_NUMERIC_CODE = sanitizeCurrencyNumericCode(env.INTERSWITCH_CURRENCY);
+
+function toMinorUnits(amountMajor: number): number {
+  return new Decimal(amountMajor).mul(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber();
+}
+
+function generateTransactionRef(): string {
+  const randomHex = crypto.randomBytes(4).toString('hex').toUpperCase();
+  return `AXIOSPAY-${Date.now()}-${randomHex}`;
+}
+
+function normalizeRequeryPayload(payload: RequeryResponse) {
+  const responseCode = payload.ResponseCode || payload.responseCode || '';
+  const responseDescription = payload.ResponseDescription || payload.responseDescription || '';
+  const amount = Number(payload.Amount ?? payload.amount ?? 0);
+  const merchantReference = payload.MerchantReference || payload.merchantReference || payload.TransactionReference || payload.transactionReference || '';
+  const paymentReference = payload.PaymentReference || payload.paymentReference || '';
+  const retrievalReferenceNumber = payload.RetrievalReferenceNumber || payload.retrievalReferenceNumber || '';
+
+  return {
+    responseCode,
+    responseDescription,
+    amount,
+    merchantReference,
+    paymentReference,
+    retrievalReferenceNumber,
+  };
+}
+
+function mergeMetadata(metadata: unknown, update: Record<string, unknown>): Prisma.InputJsonValue {
+  const base = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+    ? (metadata as Record<string, unknown>)
+    : {};
+  return { ...base, ...update } as Prisma.InputJsonValue;
+}
+
+function mapStatus(status: InterswitchFundingStatus): 'success' | 'failed' | 'unverified' | 'pending' {
+  if (status === 'SUCCESS') return 'success';
+  if (status === 'FAILED') return 'failed';
+  if (status === 'UNVERIFIED') return 'unverified';
+  return 'pending';
+}
+
+async function requeryPayment(txnRef: string, amountMinor: number): Promise<RequeryResponse> {
+  const response = await axios.get<RequeryResponse>(`${VERIFY_BASE_URL}${VERIFY_PATH}`, {
+    params: {
+      merchantcode: env.INTERSWITCH_MERCHANT_CODE,
+      transactionreference: txnRef,
+      amount: amountMinor,
+    },
+    timeout: 30_000,
+    headers: {
+      Accept: 'application/json',
+    },
+  });
+
+  return response.data;
+}
+
 export class PaymentService {
-  private client: AxiosInstance;
-  private accessToken: string | null = null;
-  private tokenExpiry = 0;
+  async initializeInterswitchPayment(input: InitPaymentInput): Promise<InitPaymentResult> {
+    if (!env.INTERSWITCH_MERCHANT_CODE || !env.INTERSWITCH_PAY_ITEM_ID) {
+      throw new PaymentException('Interswitch merchant configuration is missing', 500, 'CONFIG_ERROR');
+    }
 
-  constructor() {
-    this.client = axios.create({
-      baseURL: env.INTERSWITCH_BASE_URL,
-      timeout: 30_000,
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-    });
+    const amountMinor = toMinorUnits(input.amountMajor);
+    if (!Number.isFinite(amountMinor) || amountMinor <= 0) {
+      throw new PaymentException('Invalid amount', 400, 'INVALID_AMOUNT');
+    }
 
-    this.client.interceptors.request.use(async (config) => {
-      const token = await this.getAccessToken();
-      config.headers = config.headers || {};
-      config.headers.Authorization = `Bearer ${token}`;
-      return config;
-    });
+    const txnRef = generateTransactionRef();
+    const payItemName = env.INTERSWITCH_PAY_ITEM_NAME || 'Wallet Funding';
+    const redirectUrl = `${env.FRONTEND_URL}/deposit/callback?txnref=${encodeURIComponent(txnRef)}`;
 
-    this.client.interceptors.response.use(
-      (response) => response,
-      (error: unknown) => {
-        const axiosError = error as {
-          message?: string;
-          response?: {
-            status?: number;
-            data?: { message?: string };
-          };
-        };
+    const amountMajorDecimal = new Decimal(input.amountMajor).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
-        const status = axiosError.response?.status ?? 502;
-        const message =
-          axiosError.response?.data?.message || axiosError.message || 'Interswitch request failed';
-
-        throw new PaymentException(
-          `Interswitch API error [${status}]: ${message}`,
-          status,
-          axiosError.response?.data
-        );
-      }
-    );
-  }
-
-  private async getAccessToken(): Promise<string> {
-    try {
-      const now = Date.now();
-      if (this.accessToken && now < this.tokenExpiry) {
-        return this.accessToken;
-      }
-
-      const credentials = Buffer.from(
-        `${env.INTERSWITCH_CLIENT_ID}:${env.INTERSWITCH_CLIENT_SECRET}`
-      ).toString('base64');
-      const tokenUrl = `${env.INTERSWITCH_BASE_URL}/passport/oauth/token`;
-
-      console.log('[Interswitch] → Fetching token from:', tokenUrl);
-
-      const response = await axios.post<TokenResponse>(
-        tokenUrl,
-        'grant_type=client_credentials',
-        {
-          headers: {
-            Authorization: `Basic ${credentials}`,
-            'Content-Type': 'application/x-www-form-urlencoded',
+    await prisma.$transaction(async (tx) => {
+      await tx.interswitchPayment.create({
+        data: {
+          userId: input.userId,
+          email: input.email,
+          txnRef,
+          provider: 'interswitch',
+          amountMajor: amountMajorDecimal,
+          amountMinor: BigInt(amountMinor),
+          currency: input.currency || CURRENCY_NUMERIC_CODE,
+          status: 'PENDING',
+          rawInitPayload: {
+            merchantCode: env.INTERSWITCH_MERCHANT_CODE,
+            payItemId: env.INTERSWITCH_PAY_ITEM_ID,
+            payItemName,
+            txnRef,
+            amountMinor,
+            currency: input.currency || CURRENCY_NUMERIC_CODE,
+            mode: INTEGRATION_MODE,
+            redirectUrl,
+            customerEmail: input.email,
+            customerName: input.fullName,
           },
-          timeout: 30_000,
-        }
-      );
-
-      this.accessToken = response.data.access_token;
-      this.tokenExpiry = now + Math.max((response.data.expires_in - 60) * 1000, 60_000);
-      console.log('[Interswitch] → Token fetch success');
-      return this.accessToken;
-    } catch (error: unknown) {
-      const axiosError = error as {
-        response?: { status?: number; data?: unknown };
-        message?: string;
-      };
-
-      console.error('[Interswitch] ✗ Token fetch failed:', axiosError.message || 'Unknown error');
-      console.error('[Interswitch] ✗ Token fetch details:', {
-        status: axiosError.response?.status,
-        body: axiosError.response?.data,
-      });
-
-      throw new PaymentException(
-        `Interswitch authentication failed [${axiosError.response?.status ?? 'unknown'}]: ${
-          axiosError.message || 'Unable to obtain access token'
-        }`,
-        502,
-        axiosError.response?.data ?? error
-      );
-    }
-  }
-
-  generateTransactionRef(): string {
-    const timestamp = Date.now().toString();
-    const random = crypto.randomBytes(8).toString('hex');
-    return `TXN-${timestamp}-${random}`.toUpperCase();
-  }
-
-  generateHash(transactionRef: string, amountInKobo: number): string {
-    const raw = `${transactionRef}${env.INTERSWITCH_MERCHANT_CODE}${env.INTERSWITCH_PAY_ITEM_ID}${amountInKobo}${env.INTERSWITCH_CLIENT_ID}`;
-    return crypto.createHash('sha512').update(raw).digest('hex');
-  }
-
-  async initiatePayment(data: {
-    amount: number;
-    email: string;
-    customerId: string;
-    description: string;
-    callbackUrl: string;
-  }): Promise<{ transactionRef: string; paymentUrl: string; amountInKobo: number }> {
-    try {
-      console.log('[Interswitch] → Initiating payment, email:', data.email);
-
-      await this.getAccessToken();
-
-      const transactionRef = this.generateTransactionRef();
-      const amountInKobo = Math.round(data.amount * 100);
-      const hash = this.generateHash(transactionRef, amountInKobo);
-
-      const params = new URLSearchParams({
-        merchantCode: env.INTERSWITCH_MERCHANT_CODE,
-        payItemID: env.INTERSWITCH_PAY_ITEM_ID,
-        amount: amountInKobo.toString(),
-        siteRedirectURL: data.callbackUrl,
-        transactionReference: transactionRef,
-        currencyCode: env.INTERSWITCH_CURRENCY,
-        customerEmail: data.email,
-        customerID: data.customerId,
-        payItemName: data.description,
-        hash,
-        mode: env.NODE_ENV === 'production' ? '00' : 'TEST',
-      });
-
-      const paymentUrl = `${env.INTERSWITCH_PAYMENT_URL}/collections/api/v1/pay?${params.toString()}`;
-
-      console.log('[Interswitch] → Payment URL built successfully');
-
-      return {
-        transactionRef,
-        paymentUrl,
-        amountInKobo,
-      };
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'Unknown payment initiation error';
-      console.error('[Interswitch] ✗ Payment initiation failed:', message);
-      throw new PaymentException(`Payment initiation failed: ${message}`, 502, error);
-    }
-  }
-
-  async verifyPayment(transactionRef: string, amountInKobo: number): Promise<{
-    success: boolean;
-    responseCode: string;
-    description: string;
-    amount: number;
-    raw: unknown;
-  }> {
-    try {
-      console.log('[Interswitch] → Verifying payment, ref:', transactionRef);
-
-      const hash = this.generateHash(transactionRef, amountInKobo);
-
-      const response = await this.client.get<VerifyResponse>('/collections/api/v1/gettransaction.json', {
-        params: {
-          merchantcode: env.INTERSWITCH_MERCHANT_CODE,
-          transactionreference: transactionRef,
-          amount: amountInKobo,
         },
-        headers: { hash },
       });
 
-      const responseCode = response.data.ResponseCode || response.data.responseCode || '96';
-      const description =
-        response.data.ResponseDescription || response.data.responseDescription || 'Unknown response';
-      const amount = Number(response.data.Amount || response.data.amount || amountInKobo);
+      await tx.transaction.create({
+        data: {
+          userId: input.userId,
+          type: 'DEPOSIT',
+          status: 'PENDING',
+          fromCurrency: 'NGN',
+          toCurrency: 'NGN',
+          fromAmount: amountMajorDecimal,
+          toAmount: amountMajorDecimal,
+          exchangeRate: new Decimal(1),
+          fee: new Decimal(0),
+          reference: txnRef,
+          narration: 'Wallet funding via Interswitch',
+          metadata: {
+            provider: 'interswitch',
+            amountMinor,
+            currency: input.currency || CURRENCY_NUMERIC_CODE,
+            mode: INTEGRATION_MODE,
+          },
+        },
+      });
+    });
 
-      console.log('[Interswitch] → Payment verification success');
+    return {
+      merchantCode: env.INTERSWITCH_MERCHANT_CODE,
+      payItemId: env.INTERSWITCH_PAY_ITEM_ID,
+      payItemName,
+      txnRef,
+      amountMinor,
+      currency: input.currency || CURRENCY_NUMERIC_CODE,
+      mode: INTEGRATION_MODE,
+      redirectUrl,
+    };
+  }
+
+  async verifyInterswitchPayment(input: VerifyPaymentInput): Promise<VerifyPaymentResult> {
+    const payment = await prisma.interswitchPayment.findUnique({
+      where: { txnRef: input.txnRef },
+    });
+
+    if (!payment || payment.userId !== input.userId) {
+      throw new PaymentException('Transaction not found', 404, 'TRANSACTION_NOT_FOUND');
+    }
+
+    if (payment.status === 'SUCCESS') {
+      return {
+        success: true,
+        status: 'success',
+        message: 'Payment already verified and credited',
+        txnRef: payment.txnRef,
+        amountMinor: Number(payment.amountMinor),
+        amountMajor: Number(payment.amountMajor),
+        currency: payment.currency,
+        wasAlreadyProcessed: true,
+        providerResponseCode: payment.providerResponseCode || undefined,
+        providerResponseDescription: payment.providerResponseDescription || undefined,
+        paymentReference: payment.paymentReference || undefined,
+        retrievalReferenceNumber: payment.retrievalReferenceNumber || undefined,
+      };
+    }
+
+    const expectedAmountMinor = input.expectedAmountMinor ?? Number(payment.amountMinor);
+    if (expectedAmountMinor !== Number(payment.amountMinor)) {
+      throw new PaymentException('Amount mismatch for verification request', 400, 'AMOUNT_MISMATCH');
+    }
+
+    let verifyRaw: RequeryResponse;
+    try {
+      verifyRaw = await requeryPayment(payment.txnRef, expectedAmountMinor);
+    } catch (error) {
+      await prisma.interswitchPayment.update({
+        where: { id: payment.id },
+        data: {
+          status: 'UNVERIFIED',
+          providerResponseDescription: error instanceof Error ? error.message : 'Requery failed',
+          rawVerifyPayload: {
+            checkoutResponse: input.checkoutResponse ?? null,
+            requeryError: error instanceof Error ? error.message : String(error),
+          },
+        },
+      });
 
       return {
-        success: responseCode === '00',
-        responseCode,
-        description,
-        amount,
-        raw: response.data,
+        success: false,
+        status: 'unverified',
+        message: 'Payment could not be confirmed yet',
+        txnRef: payment.txnRef,
+        amountMinor: Number(payment.amountMinor),
+        amountMajor: Number(payment.amountMajor),
+        currency: payment.currency,
+        wasAlreadyProcessed: false,
       };
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'Unknown verification error';
-      console.error('[Interswitch] ✗ Payment verification failed:', message);
-      throw new PaymentException(`Payment verification failed: ${message}`, 502, error);
     }
+
+    const normalized = normalizeRequeryPayload(verifyRaw);
+    const isVerifiedSuccess =
+      normalized.responseCode === '00' &&
+      normalized.amount === Number(payment.amountMinor) &&
+      normalized.merchantReference === payment.txnRef;
+
+    if (!isVerifiedSuccess) {
+      const failureStatus: InterswitchFundingStatus = normalized.responseCode ? 'FAILED' : 'UNVERIFIED';
+
+      await prisma.$transaction(async (tx) => {
+        await tx.interswitchPayment.update({
+          where: { id: payment.id },
+          data: {
+            status: failureStatus,
+            providerResponseCode: normalized.responseCode || null,
+            providerResponseDescription: normalized.responseDescription || 'Payment verification failed',
+            merchantReference: normalized.merchantReference || null,
+            paymentReference: normalized.paymentReference || null,
+            retrievalReferenceNumber: normalized.retrievalReferenceNumber || null,
+            rawVerifyPayload: {
+              checkoutResponse: input.checkoutResponse ?? null,
+              requeryResponse: verifyRaw,
+            },
+          },
+        });
+
+        await tx.transaction.updateMany({
+          where: {
+            reference: payment.txnRef,
+            userId: payment.userId,
+            status: 'PENDING',
+          },
+          data: {
+            status: 'FAILED',
+            metadata: mergeMetadata(payment.rawInitPayload, {
+              providerResponseCode: normalized.responseCode,
+              providerResponseDescription: normalized.responseDescription,
+              merchantReference: normalized.merchantReference,
+              paymentReference: normalized.paymentReference,
+              retrievalReferenceNumber: normalized.retrievalReferenceNumber,
+            }),
+          },
+        });
+      });
+
+      return {
+        success: false,
+        status: mapStatus(failureStatus),
+        message: normalized.responseDescription || 'Payment verification failed',
+        txnRef: payment.txnRef,
+        amountMinor: Number(payment.amountMinor),
+        amountMajor: Number(payment.amountMajor),
+        currency: payment.currency,
+        wasAlreadyProcessed: false,
+        providerResponseCode: normalized.responseCode || undefined,
+        providerResponseDescription: normalized.responseDescription || undefined,
+        paymentReference: normalized.paymentReference || undefined,
+        retrievalReferenceNumber: normalized.retrievalReferenceNumber || undefined,
+      };
+    }
+
+    const transitionResult = await prisma.$transaction(async (tx) => {
+      const paymentUpdate = await tx.interswitchPayment.updateMany({
+        where: {
+          id: payment.id,
+          status: {
+            in: ['PENDING', 'UNVERIFIED'],
+          },
+        },
+        data: {
+          status: 'SUCCESS',
+          providerResponseCode: normalized.responseCode,
+          providerResponseDescription: normalized.responseDescription || 'Approved',
+          merchantReference: normalized.merchantReference,
+          paymentReference: normalized.paymentReference || null,
+          retrievalReferenceNumber: normalized.retrievalReferenceNumber || null,
+          rawVerifyPayload: {
+            checkoutResponse: input.checkoutResponse ?? null,
+            requeryResponse: verifyRaw,
+          },
+          processedAt: new Date(),
+        },
+      });
+
+      if (paymentUpdate.count === 0) {
+        const latest = await tx.interswitchPayment.findUnique({ where: { id: payment.id } });
+        return {
+          didCredit: false,
+          latestStatus: latest?.status,
+        };
+      }
+
+      await tx.wallet.upsert({
+        where: {
+          userId_currency: {
+            userId: payment.userId,
+            currency: 'NGN',
+          },
+        },
+        create: {
+          userId: payment.userId,
+          currency: 'NGN',
+          balance: payment.amountMajor,
+        },
+        update: {
+          balance: {
+            increment: Number(payment.amountMajor),
+          },
+        },
+      });
+
+      await tx.transaction.updateMany({
+        where: {
+          reference: payment.txnRef,
+          userId: payment.userId,
+          status: 'PENDING',
+        },
+        data: {
+          status: 'COMPLETED',
+          metadata: mergeMetadata(payment.rawInitPayload, {
+            providerResponseCode: normalized.responseCode,
+            providerResponseDescription: normalized.responseDescription,
+            merchantReference: normalized.merchantReference,
+            paymentReference: normalized.paymentReference,
+            retrievalReferenceNumber: normalized.retrievalReferenceNumber,
+            processedAt: new Date().toISOString(),
+          }),
+        },
+      });
+
+      return {
+        didCredit: true,
+        latestStatus: 'SUCCESS' as InterswitchFundingStatus,
+      };
+    });
+
+    const wasAlreadyProcessed = !transitionResult.didCredit;
+    const status = mapStatus((transitionResult.latestStatus as InterswitchFundingStatus) || 'SUCCESS');
+
+    return {
+      success: status === 'success',
+      status,
+      message: status === 'success' ? 'Payment verified and wallet credited' : 'Payment already processed',
+      txnRef: payment.txnRef,
+      amountMinor: Number(payment.amountMinor),
+      amountMajor: Number(payment.amountMajor),
+      currency: payment.currency,
+      wasAlreadyProcessed,
+      providerResponseCode: normalized.responseCode || undefined,
+      providerResponseDescription: normalized.responseDescription || undefined,
+      paymentReference: normalized.paymentReference || undefined,
+      retrievalReferenceNumber: normalized.retrievalReferenceNumber || undefined,
+    };
   }
 }
 

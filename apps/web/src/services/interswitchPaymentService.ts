@@ -1,61 +1,124 @@
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL || 'https://web-production-8a774.up.railway.app';
+import { api } from '@/lib/api';
 
-function getAuthToken(): string {
-  if (typeof window === 'undefined') return '';
-  try {
-    const stored = localStorage.getItem('axiospay-auth');
-    if (!stored) return '';
-    const parsed = JSON.parse(stored);
-    return parsed?.state?.accessToken || '';
-  } catch {
-    return '';
+export interface InterswitchInitResponse {
+  merchantCode: string;
+  payItemId: string;
+  payItemName: string;
+  txnRef: string;
+  amountMinor: number;
+  currency: string;
+  mode: 'TEST' | 'LIVE';
+  redirectUrl: string;
+}
+
+export interface InterswitchVerifyResponse {
+  success: boolean;
+  status: 'success' | 'failed' | 'unverified' | 'pending';
+  message: string;
+  txnRef: string;
+  amountMinor: number;
+  amountMajor: number;
+  currency: string;
+  wasAlreadyProcessed: boolean;
+  providerResponseCode?: string;
+  providerResponseDescription?: string;
+  paymentReference?: string;
+  retrievalReferenceNumber?: string;
+}
+
+export interface WebpayCheckoutRequest {
+  merchant_code: string;
+  pay_item_id: string;
+  pay_item_name: string;
+  txn_ref: string;
+  amount: number;
+  currency: string;
+  cust_email: string;
+  cust_name: string;
+  site_redirect_url: string;
+  mode: 'TEST' | 'LIVE';
+  onComplete: (response: unknown) => void;
+}
+
+declare global {
+  interface Window {
+    webpayCheckout?: (request: WebpayCheckoutRequest) => void;
   }
 }
 
-export async function initiatePayment(data: {
+const SCRIPT_URLS = {
+  TEST: 'https://newwebpay.qa.interswitchng.com/inline-checkout.js',
+  LIVE: 'https://newwebpay.interswitchng.com/inline-checkout.js',
+} as const;
+
+function resolveScriptUrl(mode: 'TEST' | 'LIVE'): string {
+  return SCRIPT_URLS[mode];
+}
+
+export async function initInterswitchFunding(payload: {
   amount: number;
   email: string;
-  customerId: string;
-  description?: string;
-}): Promise<{ success: boolean; data: { transactionRef: string; paymentUrl: string } }> {
-  const response = await fetch(`${API_BASE}/api/v1/payments/initiate`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${getAuthToken()}`,
-    },
-    body: JSON.stringify(data),
-  });
-
-  if (!response.ok) {
-    const error = await response.json();
-    throw new Error(error.message || 'Payment initiation failed');
-  }
-
-  const result = await response.json();
-  if (typeof window !== 'undefined' && result?.data?.data?.paymentUrl) {
-    window.location.href = result.data.data.paymentUrl;
-  }
-
-  return result;
+  fullName?: string;
+  name?: string;
+  userId?: string;
+}): Promise<InterswitchInitResponse> {
+  const response = await api.payments.initiateInterswitch(payload);
+  return response.data.data as InterswitchInitResponse;
 }
 
-export async function verifyPayment(
-  transactionRef: string
-): Promise<{ success: boolean; message: string; data: unknown }> {
-  const response = await fetch(`${API_BASE}/api/v1/payments/verify/${transactionRef}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${getAuthToken()}`,
-    },
-  });
+export async function verifyInterswitchFunding(payload: {
+  txnRef: string;
+  expectedAmountMinor?: number;
+  checkoutResponse?: unknown;
+}): Promise<InterswitchVerifyResponse> {
+  const response = await api.payments.verifyInterswitch(payload);
+  return response.data.data as InterswitchVerifyResponse;
+}
 
-  if (!response.ok) {
-    const error = await response.json();
-    throw new Error(error.message || 'Payment verification failed');
+export async function loadInterswitchInlineScript(mode: 'TEST' | 'LIVE'): Promise<void> {
+  if (typeof window === 'undefined') {
+    throw new Error('Inline checkout is only available in the browser.');
   }
 
-  return response.json();
+  if (window.webpayCheckout) {
+    return;
+  }
+
+  const scriptUrl = resolveScriptUrl(mode);
+
+  const existingScript = document.querySelector(`script[src="${scriptUrl}"]`) as HTMLScriptElement | null;
+  if (existingScript) {
+    await new Promise<void>((resolve, reject) => {
+      if (window.webpayCheckout) {
+        resolve();
+        return;
+      }
+
+      existingScript.addEventListener('load', () => resolve(), { once: true });
+      existingScript.addEventListener('error', () => reject(new Error('Failed to load Interswitch script.')), { once: true });
+    });
+
+    return;
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = scriptUrl;
+    script.async = true;
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error('Failed to load Interswitch script.'));
+    document.body.appendChild(script);
+  });
+
+  if (!window.webpayCheckout) {
+    throw new Error('Interswitch checkout SDK did not initialize correctly.');
+  }
+}
+
+export function launchInlineCheckout(request: WebpayCheckoutRequest): void {
+  if (typeof window === 'undefined' || typeof window.webpayCheckout !== 'function') {
+    throw new Error('Interswitch checkout script is not available.');
+  }
+
+  window.webpayCheckout(request);
 }
