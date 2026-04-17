@@ -2,6 +2,7 @@
 import axios, { AxiosInstance, AxiosRequestConfig } from 'axios';
 
 const CONFIGURED_API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL ?? '').replace(/\/+$/, '');
+const LOCAL_API_BASE_URL = 'http://localhost:8080';
 const API_V1_PREFIX = '/api/v1';
 const API_PREFIX = '/api';
 
@@ -12,7 +13,7 @@ const resolveApiBaseUrl = (): string => {
 
   if (typeof window !== 'undefined') {
     if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
-      return 'http://localhost:8080';
+      return LOCAL_API_BASE_URL;
     }
     return window.location.origin;
   }
@@ -45,17 +46,17 @@ function processQueue(error: unknown, token: string | null): void {
 }
 
 export const apiClient: AxiosInstance = axios.create({
-  baseURL: CONFIGURED_API_BASE_URL || undefined,
+  ...(CONFIGURED_API_BASE_URL ? { baseURL: CONFIGURED_API_BASE_URL } : {}),
   headers: { 'Content-Type': 'application/json' },
 });
 
 export const fundingClient: AxiosInstance = axios.create({
-  baseURL: CONFIGURED_API_BASE_URL || undefined,
+  ...(CONFIGURED_API_BASE_URL ? { baseURL: CONFIGURED_API_BASE_URL } : {}),
   headers: { 'Content-Type': 'application/json' },
 });
 
 const refreshClient: AxiosInstance = axios.create({
-  baseURL: CONFIGURED_API_BASE_URL || undefined,
+  ...(CONFIGURED_API_BASE_URL ? { baseURL: CONFIGURED_API_BASE_URL } : {}),
   headers: { 'Content-Type': 'application/json' },
 });
 
