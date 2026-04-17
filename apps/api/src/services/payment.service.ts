@@ -153,9 +153,7 @@ export class PaymentService {
       const amountInKobo = Math.round(data.amount * 100);
       const hash = this.generateHash(transactionRef, amountInKobo);
 
-      const paymentUrl = new URL(`${env.INTERSWITCH_BASE_URL}/collections/api/v1/pay`);
-
-      const params: Record<string, string> = {
+      const params = new URLSearchParams({
         merchantCode: env.INTERSWITCH_MERCHANT_CODE,
         payItemID: env.INTERSWITCH_PAY_ITEM_ID,
         amount: amountInKobo.toString(),
@@ -167,17 +165,15 @@ export class PaymentService {
         payItemName: data.description,
         hash,
         mode: env.NODE_ENV === 'production' ? '00' : 'TEST',
-      };
-
-      Object.entries(params).forEach(([key, value]) => {
-        paymentUrl.searchParams.set(key, value);
       });
+
+      const paymentUrl = `${env.INTERSWITCH_PAYMENT_URL}/collections/api/v1/pay?${params.toString()}`;
 
       console.log('[Interswitch] → Payment URL built successfully');
 
       return {
         transactionRef,
-        paymentUrl: paymentUrl.toString(),
+        paymentUrl,
         amountInKobo,
       };
     } catch (error: unknown) {

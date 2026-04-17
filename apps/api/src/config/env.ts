@@ -18,6 +18,7 @@ const envSchema = z.object({
   JWT_REFRESH_EXPIRY_DAYS: z.coerce.number().default(30),
   BASE_URL: z.string().url().default('https://api-gateway.interswitchng.com'),
   INTERSWITCH_BASE_URL: z.string().url().optional(),
+  INTERSWITCH_PAYMENT_URL: z.string().url().default('https://webpay.interswitchng.com'),
   INTERSWITCH_PASSPORT_URL: z.string().url().default('https://example.invalid'),
   INTERSWITCH_NAME_ENQUIRY_BASE_URL: z
     .string()
@@ -92,6 +93,7 @@ const defaultedKeys = [
   'JWT_REFRESH_SECRET',
   'BASE_URL',
   'INTERSWITCH_BASE_URL',
+  'INTERSWITCH_PAYMENT_URL',
   'INTERSWITCH_PASSPORT_URL',
   'INTERSWITCH_NAME_ENQUIRY_BASE_URL',
   'INTERSWITCH_FUNDS_TRANSFER_URL',
