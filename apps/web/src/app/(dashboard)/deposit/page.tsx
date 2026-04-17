@@ -85,9 +85,9 @@ export default function DepositPage() {
   }, [parsedAmount]);
 
   async function verifyDeposit(txnRef: string) {
-    const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL;
+    const backendUrl = process.env.NEXT_PUBLIC_API_URL;
     if (!backendUrl) {
-      setMessage('Missing NEXT_PUBLIC_BACKEND_URL. Add it to .env.local.');
+      setMessage('Missing NEXT_PUBLIC_API_URL. Add it to .env.local.');
       return;
     }
 
@@ -100,6 +100,7 @@ export default function DepositPage() {
         headers: {
           'Content-Type': 'application/json',
         },
+        credentials: 'include',
         body: JSON.stringify({ txn_ref: txnRef }),
       });
 
