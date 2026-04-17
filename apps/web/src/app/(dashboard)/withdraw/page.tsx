@@ -36,7 +36,7 @@ export default function WithdrawPage() {
   const [amount, setAmount] = useState('1000');
   const [currency, setCurrency] = useState('NGN');
   const [narration, setNarration] = useState('');
-  const [recipientEmail, setRecipientEmail] = useState('');
+  const [recipientUsername, setRecipientUsername] = useState('');
   const [mode, setMode] = useState<'bank' | 'axios'>('bank');
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
@@ -120,7 +120,7 @@ export default function WithdrawPage() {
           )
         : api.wallets.transferToAxiosUser(
             {
-              recipientEmail,
+              recipientUsername,
               amount: Number(amount),
               narration: narration || undefined,
               senderCurrency: currency,
@@ -148,7 +148,7 @@ export default function WithdrawPage() {
         setPending(false);
         setPinToken(null);
       });
-  }, [pinToken, pending, bankCode, accountNumber, accountName, amount, narration, mode, recipientEmail, currency, selectedCountry.code]);
+  }, [pinToken, pending, bankCode, accountNumber, accountName, amount, narration, mode, recipientUsername, currency, selectedCountry.code]);
 
   function requestWithdraw() {
     setPending(true);
@@ -156,12 +156,32 @@ export default function WithdrawPage() {
   }
 
   return (
-    <div className="max-w-xl">
-      <h1 className="font-display text-[clamp(1.5rem,4vw,2.5rem)] font-bold text-text-primary mb-6">Withdraw</h1>
-      <Card className="space-y-4">
-        <div className="flex gap-2">
-          <button type="button" onClick={() => setMode('bank')} className={`px-3 py-2 rounded-btn text-sm ${mode === 'bank' ? 'bg-brand-amber text-white' : 'bg-subtle text-text-secondary'}`}>Bank Transfer</button>
-          <button type="button" onClick={() => setMode('axios')} className={`px-3 py-2 rounded-btn text-sm ${mode === 'axios' ? 'bg-brand-amber text-white' : 'bg-subtle text-text-secondary'}`}>Axios Pay User</button>
+    <div className="max-w-2xl">
+      <div className="mb-6">
+        <p className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold uppercase tracking-[0.2em] text-emerald-700">
+          Transfer Hub
+        </p>
+        <h1 className="mt-3 font-display text-[clamp(1.5rem,4vw,2.5rem)] font-bold text-text-primary">Withdraw & Transfer</h1>
+        <p className="mt-2 text-sm text-text-secondary">
+          Send funds internally to Axios Pay usernames or externally to bank accounts via Interswitch rails.
+        </p>
+      </div>
+      <Card className="space-y-5 border-slate-200/80 bg-white/90 shadow-[0_20px_60px_rgba(15,23,42,0.08)] backdrop-blur">
+        <div className="grid grid-cols-2 gap-2 rounded-btn border border-border bg-subtle p-1">
+          <button
+            type="button"
+            onClick={() => setMode('bank')}
+            className={`rounded-btn px-3 py-2 text-sm font-medium transition ${mode === 'bank' ? 'bg-white text-slate-900 shadow-sm' : 'text-text-secondary hover:text-text-primary'}`}
+          >
+            External Bank (Interswitch)
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('axios')}
+            className={`rounded-btn px-3 py-2 text-sm font-medium transition ${mode === 'axios' ? 'bg-white text-slate-900 shadow-sm' : 'text-text-secondary hover:text-text-primary'}`}
+          >
+            Axios Pay Username
+          </button>
         </div>
         <div className="space-y-1">
           <label className="text-sm font-medium text-text-primary">Currency</label>
@@ -221,18 +241,18 @@ export default function WithdrawPage() {
           </>
         ) : (
           <div className="space-y-1">
-            <label className="text-sm font-medium text-text-primary">Recipient Axios Pay Email</label>
+            <label className="text-sm font-medium text-text-primary">Recipient Axios Pay Username</label>
             <input
-              value={recipientEmail}
-              onChange={(e) => setRecipientEmail(e.target.value)}
+              value={recipientUsername}
+              onChange={(e) => setRecipientUsername(e.target.value.trim().replace(/^@+/, '').toLowerCase())}
               className="w-full px-3 py-2.5 rounded-btn border border-border text-text-primary bg-surface focus:outline-none focus:ring-2 focus:ring-brand-amber"
-              placeholder="recipient@example.com"
+              placeholder="e.g. duke123"
             />
-            <p className="text-xs text-text-muted">Mock internal transfer for demo.</p>
+            <p className="text-xs text-text-muted">Use the recipient&apos;s Axios Pay username.</p>
           </div>
         )}
         <div className="space-y-1">
-          <label className="text-sm font-medium text-text-primary">Amount (₦)</label>
+          <label className="text-sm font-medium text-text-primary">Amount ({currency})</label>
           <input
             type="number"
             min={1000}
@@ -255,11 +275,11 @@ export default function WithdrawPage() {
             disabled={
               mode === 'bank'
               ? (!bankCode || accountNumber.length < minAccountLength || !accountName || Number(amount) < 1000)
-              : (!recipientEmail || Number(amount) < 100)
+              : (!recipientUsername || Number(amount) < 100)
             }
           className="w-full"
         >
-          {mode === 'bank' ? 'Withdraw to Bank' : 'Transfer to Axios Pay User'}
+          {mode === 'bank' ? 'Withdraw to Bank' : 'Transfer to Axios Username'}
         </Button>
         {message && <div className="p-3 bg-brand-bg rounded-btn text-sm text-text-primary">{message}</div>}
       </Card>

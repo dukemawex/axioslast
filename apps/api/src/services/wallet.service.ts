@@ -138,6 +138,12 @@ function maskEmail(email: string): string {
   return `${local.slice(0, 2)}***@${safeDomain}`;
 }
 
+function getRecipientDisplay(recipient: { username?: string | null; email: string }): string {
+  const username = recipient.username?.trim();
+  if (username) return `@${username}`;
+  return maskEmail(recipient.email);
+}
+
 async function assertTransferCompliance(userId: string): Promise<{
   id: string;
   email: string;
@@ -831,7 +837,7 @@ export async function withdrawToBank(
 
 export async function transferToAxiosUser(
   userId: string,
-  recipientEmail: string,
+  recipientIdentifier: string,
   amountValue: number,
   narration?: string,
   pinToken?: string,
@@ -841,13 +847,26 @@ export async function transferToAxiosUser(
   if (amount.lte(0)) throw new Error('INVALID_AMOUNT');
   await verifyPinToken(userId, pinToken);
   const sender = await assertTransferCompliance(userId);
-  const normalizedRecipientEmail = recipientEmail.trim().toLowerCase();
+  const normalizedRecipientIdentifier = recipientIdentifier.trim().toLowerCase();
   const currency = senderCurrency
     ? normalizeTransferCurrency(senderCurrency)
     : normalizeTransferCurrency(sender.currency);
-  const recipient = await prisma.user.findUnique({
-    where: { email: normalizedRecipientEmail },
-    select: { id: true, email: true, currency: true, termsAccepted: true, kycStatus: true, isFrozen: true },
+  const recipient = await prisma.user.findFirst({
+    where: {
+      OR: [
+        { username: normalizedRecipientIdentifier },
+        { email: normalizedRecipientIdentifier },
+      ],
+    },
+    select: {
+      id: true,
+      email: true,
+      username: true,
+      currency: true,
+      termsAccepted: true,
+      kycStatus: true,
+      isFrozen: true,
+    },
   });
   if (!recipient) throw new Error('USER_NOT_FOUND');
   if (recipient.isFrozen) throw new Error('ACCOUNT_FROZEN');
@@ -867,6 +886,7 @@ export async function transferToAxiosUser(
   const recipientAmount = amount
     .mul(exchangeRate)
     .toDecimalPlaces(CURRENCY_DECIMAL_PLACES[recipientCurrency], Decimal.ROUND_DOWN);
+  const recipientDisplay = getRecipientDisplay(recipient);
 
   const reference = `AXP-INT-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
   await prisma.$transaction(async (db: Prisma.TransactionClient) => {
@@ -891,9 +911,10 @@ export async function transferToAxiosUser(
         exchangeRate,
         fee: new Decimal(0),
         reference,
-        narration: narration || `Transfer to Axios Pay user ${maskEmail(recipient.email)}`,
+        narration: narration || `Transfer to Axios Pay user ${recipientDisplay}`,
         metadata: {
           recipientUserId: recipient.id,
+          recipientUsername: recipient.username || null,
           recipientEmailMasked: maskEmail(recipient.email),
           internalTransfer: true,
           mock: process.env.NODE_ENV !== 'production',
@@ -904,7 +925,7 @@ export async function transferToAxiosUser(
       data: {
         userId,
         type: 'WITHDRAWAL',
-        message: `Transfer of ${currency} ${amount.toFixed(CURRENCY_DECIMAL_PLACES[currency])} to ${maskEmail(recipient.email)} completed`,
+        message: `Transfer of ${currency} ${amount.toFixed(CURRENCY_DECIMAL_PLACES[currency])} to ${recipientDisplay} completed`,
         metadata: { reference, internalTransfer: true },
       },
     });

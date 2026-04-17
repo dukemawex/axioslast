@@ -256,7 +256,8 @@ interface TransferRequest {
 }
 
 interface InternalTransferRequest {
-  recipientEmail: string;
+  recipientUsername?: string;
+  recipientEmail?: string;
   amount: number;
   narration?: string;
   senderCurrency?: string;
