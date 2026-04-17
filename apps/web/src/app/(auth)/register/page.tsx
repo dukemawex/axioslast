@@ -64,15 +64,18 @@ export default function RegisterPage() {
 
       const result = await api.auth.register(payload);
 
-      const userId = result.data?.data?.userId as string | undefined;
-      const onboardingToken = result.data?.data?.onboardingToken as string | undefined;
-      if (!userId || !onboardingToken) {
+      const onboardingToken =
+        (result.data?.data?.onboardingToken as string | undefined) ??
+        (result.data?.onboardingToken as string | undefined);
+
+      if (!onboardingToken) {
         setError('Registration failed. Please try again.');
         return;
       }
 
       if (typeof window !== 'undefined') {
         sessionStorage.setItem('terms_onboarding_token', onboardingToken);
+        sessionStorage.removeItem('kyc_onboarding_token');
       }
 
       router.push(`/terms?token=${encodeURIComponent(onboardingToken)}`);

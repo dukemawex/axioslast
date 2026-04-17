@@ -1,5 +1,6 @@
 'use client';
-import { Suspense, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { api } from '@/lib/api';
 import { Card } from '@/components/ui/Card';
@@ -17,6 +18,14 @@ function TermsPageContent() {
     if (fromQuery) return fromQuery;
     if (typeof window !== 'undefined') return sessionStorage.getItem('terms_onboarding_token');
     return null;
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const fromQuery = searchParams.get('token');
+    if (fromQuery) {
+      sessionStorage.setItem('terms_onboarding_token', fromQuery);
+    }
   }, [searchParams]);
 
   async function handleContinue() {
@@ -39,6 +48,17 @@ function TermsPageContent() {
   return (
     <Card>
       <h2 className="font-display text-xl font-semibold text-text-primary mb-4">Terms and Conditions</h2>
+
+      {!onboardingToken && (
+        <div className="mb-4 rounded-btn border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+          Your registration session was not found. Please restart registration to continue.
+          <div className="mt-2">
+            <Link href="/register" className="font-semibold underline underline-offset-2">
+              Go to Registration
+            </Link>
+          </div>
+        </div>
+      )}
 
       <div className="space-y-3 text-sm text-text-secondary max-h-72 overflow-y-auto pr-1" tabIndex={0} aria-label="Terms and Conditions content">
         <p>
