@@ -1,1 +1,1 @@
-web: npm run build --workspace @axiospay/api && npm run start --workspace @axiospay/api
+web: npm run deploy --workspace @axiospay/api

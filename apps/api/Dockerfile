@@ -16,6 +16,7 @@ COPY apps/api/tsconfig.json ./
 
 RUN npx prisma generate
 RUN npx tsc
+RUN npm prune --omit=dev
 
 # Stage 2: Production
 FROM node:18-alpine AS runner
@@ -24,11 +25,9 @@ WORKDIR /app
 
 COPY --from=builder /app/apps/api/dist ./dist
 COPY --from=builder /app/apps/api/prisma ./prisma
+COPY --from=builder /app/apps/api/node_modules ./node_modules
 COPY apps/api/package*.json ./
-
-RUN npm install --omit=dev
-RUN npx prisma generate
 
 EXPOSE 3001
 
-CMD ["sh", "-c", "npx prisma migrate deploy && node dist/index.js"]
+CMD ["npm", "run", "start"]
