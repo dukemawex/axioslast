@@ -26,7 +26,10 @@ COPY --from=builder /app/apps/api/dist ./dist
 COPY --from=builder /app/apps/api/prisma ./prisma
 COPY --from=builder /app/apps/api/node_modules ./node_modules
 COPY apps/api/package*.json ./
+COPY apps/api/start.sh ./
+
+RUN chmod +x start.sh
 
 EXPOSE 3001
 
-CMD ["sh", "-c", "npm run prisma:migrate:deploy && npm run start:runtime"]
+CMD ["./start.sh"]

@@ -1,0 +1,20 @@
+# VCS and editor metadata
+.git
+.gitignore
+.vscode
+
+# Dependency and cache directories
+node_modules
+**/node_modules
+
+# Build outputs
+**/dist
+apps/web/.next
+
+# Logs
+*.log
+npm-debug.log*
+
+# Environment files (provide via Railway variables)
+.env
+.env.*
