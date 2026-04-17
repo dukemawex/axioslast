@@ -1,7 +1,8 @@
 'use client';
 import axios, { AxiosInstance, AxiosRequestConfig } from 'axios';
 
-const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL ?? '').replace(/\/+$/, '');
+const DEFAULT_API_BASE_URL = 'https://web-production-8a774.up.railway.app';
+const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL ?? DEFAULT_API_BASE_URL).replace(/\/+$/, '');
 const API_V1_PREFIX = '/api/v1';
 const API_PREFIX = '/api';
 
