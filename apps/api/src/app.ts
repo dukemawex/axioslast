@@ -22,9 +22,7 @@ const normalizeOrigin = (value: string): string | null => {
 };
 
 const defaultClientOrigin = 'https://axioslast-web.vercel.app';
-const clientOrigin =
-  normalizeOrigin(process.env.CLIENT_URL ?? env.CLIENT_URL ?? defaultClientOrigin) ??
-  defaultClientOrigin;
+const clientOrigin = normalizeOrigin(process.env.CLIENT_URL ?? env.CLIENT_URL ?? defaultClientOrigin) ?? defaultClientOrigin;
 
 const extraAllowedOrigins = (process.env.CORS_ALLOWED_ORIGINS ?? '')
   .split(',')
@@ -37,7 +35,7 @@ const allowedOrigins = new Set(
     'http://localhost:3000',
     'http://localhost:8080',
     ...extraAllowedOrigins,
-  ].filter((origin): origin is string => Boolean(origin))
+  ]
 );
 
 const vercelPreviewOriginPattern = /^https:\/\/axioslast-web-[a-z0-9-]+\.vercel\.app$/i;
