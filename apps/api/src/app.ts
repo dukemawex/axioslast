@@ -33,13 +33,7 @@ const corsOptions: cors.CorsOptions = {
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Idempotency-Key', 'X-Requested-With', 'Accept', 'Origin'],
   exposedHeaders: ['Content-Type'],
   maxAge: 86400,
-  origin: (origin, callback) => {
-    if (!origin || allowedOrigins.has(origin)) {
-      callback(null, true);
-      return;
-    }
-    callback(null, false);
-  },
+  origin: ['https://axioslast-web.vercel.app', 'http://localhost:3000', 'http://localhost:8080'],
 };
 
 const normalizeRoutePath = (path: string): string => {
