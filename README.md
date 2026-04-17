@@ -38,7 +38,6 @@ npm run build --workspace @axiospay/api
 - Enable 2-step verification on Gmail and generate an App Password.
 - Set `SMTP_USER` to your Gmail address and `SMTP_PASS` to the Gmail App Password.
 - `EMAIL_FROM` should typically match `SMTP_USER`.
-- Users must verify their email after registration using `POST /api/v1/auth/verify-email` (and can request a new code via `POST /api/v1/auth/verify-email/resend`).
 
 ### Railway environment variable checklist (email)
 
