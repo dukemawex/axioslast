@@ -19,7 +19,9 @@
     "prisma:generate": "prisma generate --schema prisma/schema.prisma",
     "prisma:db:push": "prisma db push --schema prisma/schema.prisma",
     "prisma:migrate": "npm run prisma:migrate:deploy",
-    "prisma:migrate:deploy": "prisma migrate deploy --schema prisma/schema.prisma"
+    "prisma:migrate:deploy": "prisma migrate deploy --schema prisma/schema.prisma",
+    "prisma:baseline": "for d in prisma/migrations/*/; do [ -d \"$d\" ] || continue; npx prisma migrate resolve --applied \"$(basename \"$d\")\" --schema prisma/schema.prisma; done",
+    "prisma:status": "npx prisma migrate status --schema prisma/schema.prisma"
   },
   "dependencies": {
     "@prisma/client": "^5.14.0",
