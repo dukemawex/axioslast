@@ -34,23 +34,30 @@ export default function WithdrawPage() {
   const [accountNumber, setAccountNumber] = useState('');
   const [accountName, setAccountName] = useState('');
   const [amount, setAmount] = useState('1000');
-  const [currency, setCurrency] = useState('NGN');
+  const [sourceCurrency, setSourceCurrency] = useState('NGN');
+  const [destinationCountryCode, setDestinationCountryCode] = useState('NG');
   const [narration, setNarration] = useState('');
   const [recipientUsername, setRecipientUsername] = useState('');
-  const [mode, setMode] = useState<'bank' | 'axios'>('bank');
+  const [mode, setMode] = useState<'bank' | 'card' | 'axios'>('bank');
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
   const [pinOpen, setPinOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [pinToken, setPinToken] = useState<string | null>(null);
 
+  const selectedDestinationCountry = useMemo(() => {
+    return PILOT_COUNTRIES.find((country) => country.code === destinationCountryCode) ?? PILOT_COUNTRIES[0];
+  }, [destinationCountryCode]);
+  const destinationCurrency = selectedDestinationCountry.currency;
+  const minAccountLength = ACCOUNT_NUMBER_MIN_BY_COUNTRY[selectedDestinationCountry.code] ?? 10;
+
   const { data: banks } = useQuery({
-    queryKey: ['banks', currency],
+    queryKey: ['banks', destinationCountryCode],
     queryFn: () =>
       api.wallets
-        .getBanks({ currency, countryCode: selectedCountry.code })
+        .getBanks({ currency: destinationCurrency, countryCode: destinationCountryCode })
         .then((r) => r.data as Bank[]),
-    enabled: Boolean(currency),
+    enabled: Boolean(destinationCountryCode),
   });
 
   const { data: wallets } = useQuery({
@@ -63,47 +70,50 @@ export default function WithdrawPage() {
     return unique.filter((curr) => PILOT_COUNTRIES.some((country) => country.currency === curr));
   }, [wallets]);
 
-  const selectedCountry = useMemo(() => {
-    return PILOT_COUNTRIES.find((country) => country.currency === currency) ?? PILOT_COUNTRIES[0];
-  }, [currency]);
-  const minAccountLength = ACCOUNT_NUMBER_MIN_BY_COUNTRY[selectedCountry.code] ?? 10;
-
   useEffect(() => {
     if (!walletCurrencies.length) return;
-    if (walletCurrencies.includes(currency)) return;
+    if (walletCurrencies.includes(sourceCurrency)) return;
 
     const preferredCurrency = PILOT_COUNTRIES.find((country) => country.code === user?.nationality)?.currency;
     if (preferredCurrency && walletCurrencies.includes(preferredCurrency)) {
-      setCurrency(preferredCurrency);
+      setSourceCurrency(preferredCurrency);
       return;
     }
 
-    setCurrency(walletCurrencies[0]);
-  }, [walletCurrencies, currency, user?.nationality]);
+    setSourceCurrency(walletCurrencies[0]);
+  }, [walletCurrencies, sourceCurrency, user?.nationality]);
+
+  useEffect(() => {
+    const preferredCountry = PILOT_COUNTRIES.find((entry) => entry.currency === sourceCurrency)?.code;
+    if (preferredCountry && destinationCountryCode === 'NG') {
+      setDestinationCountryCode(preferredCountry);
+    }
+  }, [sourceCurrency, destinationCountryCode]);
 
   const selectedBalance = useMemo(() => {
-    const wallet = (wallets || []).find((w) => w.currency === currency);
+    const wallet = (wallets || []).find((w) => w.currency === sourceCurrency);
     return wallet ? Number(wallet.balance) : 0;
-  }, [wallets, currency]);
+  }, [wallets, sourceCurrency]);
 
   useEffect(() => {
     setAccountName('');
-    if (accountNumber.length < minAccountLength || !bankCode || mode !== 'bank') return;
+    if (accountNumber.length < minAccountLength || !bankCode || (mode !== 'bank' && mode !== 'card')) return;
     api.wallets
       .resolveBankAccount({
         bankCode,
         accountNumber,
-        currency,
-        countryCode: selectedCountry.code,
+        currency: destinationCurrency,
+        countryCode: destinationCountryCode,
       })
       .then((r) => setAccountName(r.data?.accountName || ''))
       .catch(() => setAccountName(''));
-  }, [accountNumber, bankCode, currency, selectedCountry.code, mode, minAccountLength]);
+  }, [accountNumber, bankCode, destinationCurrency, destinationCountryCode, mode, minAccountLength]);
 
   useEffect(() => {
     if (!pinToken || !pending) return;
     setLoading(true);
     setMessage('');
+
     const request =
       mode === 'bank'
         ? api.wallets.sendTransfer(
@@ -113,30 +123,46 @@ export default function WithdrawPage() {
               accountName,
               amount: Number(amount),
               narration: narration || undefined,
-              currency,
-              countryCode: selectedCountry.code,
+              senderCurrency: sourceCurrency,
+              currency: destinationCurrency,
+              countryCode: destinationCountryCode,
             },
             pinToken
           )
-        : api.wallets.transferToAxiosUser(
-            {
-              recipientUsername,
+        : mode === 'card'
+          ? api.wallets.sendTransferViaCard({
+              bankCode,
+              accountNumber,
+              accountName,
               amount: Number(amount),
               narration: narration || undefined,
-              senderCurrency: currency,
-            },
-            pinToken
-          );
+              currency: destinationCurrency,
+              countryCode: destinationCountryCode,
+            })
+          : api.wallets.transferToAxiosUser(
+              {
+                recipientUsername,
+                amount: Number(amount),
+                narration: narration || undefined,
+                senderCurrency: sourceCurrency,
+              },
+              pinToken
+            );
+
     request
       .then((r) =>
         setMessage(
           r.data?.status === 'SUCCESS'
             ? mode === 'bank'
-              ? `Withdrawal successful (${currency})`
-              : `Transfer successful (${currency})`
+              ? `Withdrawal successful (${sourceCurrency} -> ${destinationCurrency})`
+              : mode === 'card'
+                ? `Card transfer successful (${destinationCurrency})`
+                : `Transfer successful (${sourceCurrency})`
             : mode === 'bank'
               ? 'Withdrawal failed'
-              : 'Transfer failed'
+              : mode === 'card'
+                ? 'Card transfer failed'
+                : 'Transfer failed'
         )
       )
       .catch((err: unknown) => {
@@ -148,7 +174,20 @@ export default function WithdrawPage() {
         setPending(false);
         setPinToken(null);
       });
-  }, [pinToken, pending, bankCode, accountNumber, accountName, amount, narration, mode, recipientUsername, currency, selectedCountry.code]);
+  }, [
+    pinToken,
+    pending,
+    bankCode,
+    accountNumber,
+    accountName,
+    amount,
+    narration,
+    mode,
+    recipientUsername,
+    sourceCurrency,
+    destinationCurrency,
+    destinationCountryCode,
+  ]);
 
   function requestWithdraw() {
     setPending(true);
@@ -163,31 +202,40 @@ export default function WithdrawPage() {
         </p>
         <h1 className="mt-3 font-display text-[clamp(1.5rem,4vw,2.5rem)] font-bold text-text-primary">Withdraw & Transfer</h1>
         <p className="mt-2 text-sm text-text-secondary">
-          Send funds internally to Axios Pay usernames or externally to bank accounts via Interswitch rails.
+          Send funds internally to Axios Pay usernames, to external banks from wallet balance, or directly by card via Interswitch.
         </p>
       </div>
+
       <Card className="space-y-5 border-slate-200/80 bg-white/90 shadow-[0_20px_60px_rgba(15,23,42,0.08)] backdrop-blur">
-        <div className="grid grid-cols-2 gap-2 rounded-btn border border-border bg-subtle p-1">
+        <div className="flex gap-2 rounded-btn border border-border bg-subtle p-1">
           <button
             type="button"
             onClick={() => setMode('bank')}
             className={`rounded-btn px-3 py-2 text-sm font-medium transition ${mode === 'bank' ? 'bg-white text-slate-900 shadow-sm' : 'text-text-secondary hover:text-text-primary'}`}
           >
-            External Bank (Interswitch)
+            Wallet to Bank
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('card')}
+            className={`rounded-btn px-3 py-2 text-sm font-medium transition ${mode === 'card' ? 'bg-white text-slate-900 shadow-sm' : 'text-text-secondary hover:text-text-primary'}`}
+          >
+            Card to Bank
           </button>
           <button
             type="button"
             onClick={() => setMode('axios')}
             className={`rounded-btn px-3 py-2 text-sm font-medium transition ${mode === 'axios' ? 'bg-white text-slate-900 shadow-sm' : 'text-text-secondary hover:text-text-primary'}`}
           >
-            Axios Pay Username
+            Axios Username
           </button>
         </div>
+
         <div className="space-y-1">
-          <label className="text-sm font-medium text-text-primary">Currency</label>
+          <label className="text-sm font-medium text-text-primary">Source Wallet Currency</label>
           <select
-            value={currency}
-            onChange={(e) => setCurrency(e.target.value)}
+            value={sourceCurrency}
+            onChange={(e) => setSourceCurrency(e.target.value)}
             className="w-full px-3 py-2.5 rounded-btn border border-border text-text-primary bg-surface focus:outline-none focus:ring-2 focus:ring-brand-amber"
           >
             {walletCurrencies.map((walletCurrency) => {
@@ -200,11 +248,28 @@ export default function WithdrawPage() {
             })}
           </select>
         </div>
+
         <p className="text-sm text-text-secondary">
-          Available {currency} balance: {selectedBalance.toFixed(currency === 'UGX' ? 0 : 2)}
+          Available {sourceCurrency} balance: {selectedBalance.toFixed(sourceCurrency === 'UGX' ? 0 : 2)}
         </p>
-        {mode === 'bank' ? (
+
+        {(mode === 'bank' || mode === 'card') ? (
           <>
+            <div className="space-y-1">
+              <label className="text-sm font-medium text-text-primary">Destination Country</label>
+              <select
+                value={destinationCountryCode}
+                onChange={(e) => setDestinationCountryCode(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-btn border border-border text-text-primary bg-surface focus:outline-none focus:ring-2 focus:ring-brand-amber"
+              >
+                {PILOT_COUNTRIES.map((country) => (
+                  <option key={country.code} value={country.code}>
+                    {country.flag} {country.name} ({country.currency})
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <div className="space-y-1">
               <label className="text-sm font-medium text-text-primary">Bank</label>
               <select
@@ -220,15 +285,17 @@ export default function WithdrawPage() {
                 ))}
               </select>
             </div>
+
             <div className="space-y-1">
               <label className="text-sm font-medium text-text-primary">Account Number</label>
-                <input
-                  value={accountNumber}
-                  onChange={(e) => setAccountNumber(e.target.value.replace(/\D/g, '').slice(0, 18))}
-                  className="w-full px-3 py-2.5 rounded-btn border border-border text-text-primary bg-surface focus:outline-none focus:ring-2 focus:ring-brand-amber"
-                  placeholder={`Enter account number (${minAccountLength} - 18 digits)`}
-                />
-              </div>
+              <input
+                value={accountNumber}
+                onChange={(e) => setAccountNumber(e.target.value.replace(/\D/g, '').slice(0, 18))}
+                className="w-full px-3 py-2.5 rounded-btn border border-border text-text-primary bg-surface focus:outline-none focus:ring-2 focus:ring-brand-amber"
+                placeholder={`Enter account number (${minAccountLength} - 18 digits)`}
+              />
+            </div>
+
             <div className="space-y-1">
               <label className="text-sm font-medium text-text-primary">Account Name</label>
               <input
@@ -251,8 +318,9 @@ export default function WithdrawPage() {
             <p className="text-xs text-text-muted">Use the recipient&apos;s Axios Pay username.</p>
           </div>
         )}
+
         <div className="space-y-1">
-          <label className="text-sm font-medium text-text-primary">Amount ({currency})</label>
+          <label className="text-sm font-medium text-text-primary">Amount ({sourceCurrency})</label>
           <input
             type="number"
             min={1000}
@@ -261,6 +329,7 @@ export default function WithdrawPage() {
             className="w-full px-3 py-2.5 rounded-btn border border-border text-text-primary bg-surface focus:outline-none focus:ring-2 focus:ring-brand-amber"
           />
         </div>
+
         <div className="space-y-1">
           <label className="text-sm font-medium text-text-primary">Narration (optional)</label>
           <input
@@ -269,18 +338,20 @@ export default function WithdrawPage() {
             className="w-full px-3 py-2.5 rounded-btn border border-border text-text-primary bg-surface focus:outline-none focus:ring-2 focus:ring-brand-amber"
           />
         </div>
+
         <Button
           onClick={requestWithdraw}
           loading={loading}
-            disabled={
-              mode === 'bank'
+          disabled={
+            (mode === 'bank' || mode === 'card')
               ? (!bankCode || accountNumber.length < minAccountLength || !accountName || Number(amount) < 1000)
               : (!recipientUsername || Number(amount) < 100)
-            }
+          }
           className="w-full"
         >
-          {mode === 'bank' ? 'Withdraw to Bank' : 'Transfer to Axios Username'}
+          {mode === 'bank' ? 'Withdraw to Bank (Wallet)' : mode === 'card' ? 'Transfer to Bank (Card)' : 'Transfer to Axios Username'}
         </Button>
+
         {message && <div className="p-3 bg-brand-bg rounded-btn text-sm text-text-primary">{message}</div>}
       </Card>
 

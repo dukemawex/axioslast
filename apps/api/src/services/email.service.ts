@@ -16,7 +16,7 @@ export async function sendEmailOTP(
   otp: string,
   verificationLink?: string
 ): Promise<void> {
-  const subject = 'Verify your Axios Pay email';
+  const subject = 'Your Axios Pay verification code';
   await sendTemplatedEmail({
     to,
     subject,
@@ -25,14 +25,14 @@ export async function sendEmailOTP(
         <h1 style="color: #1A2332; font-family: Georgia, serif; margin-bottom: 8px;">Axios Pay</h1>
         <p style="color: #9AA3AE; font-size: 12px; margin-bottom: 32px;">Cross-Border FX, Unlocked.</p>
 
-        <h2 style="color: #1A2332;">Hi ${firstName}, verify your email</h2>
-        <p style="color: #5A6474;">You're almost there! Verify your email to activate your Axios Pay account.</p>
+        <h2 style="color: #1A2332;">Hi ${firstName}, use this security code</h2>
+        <p style="color: #5A6474;">Use this code to continue your Axios Pay action securely.</p>
 
         ${verificationLink ? `
         <div style="margin: 32px 0;">
           <a href="${verificationLink}"
              style="background: #C8772A; color: white; padding: 14px 32px; border-radius: 8px; text-decoration: none; font-weight: bold; font-size: 16px; display: inline-block;">
-            ✓ Verify Email
+            Continue
           </a>
           <p style="color: #9AA3AE; font-size: 12px; margin-top: 8px;">
             Or copy this link: <a href="${verificationLink}" style="color: #C8772A;">${verificationLink}</a>
@@ -45,14 +45,14 @@ export async function sendEmailOTP(
         </div>
 
         <p style="color: #5A6474; font-size: 14px;">This code and link expire in <strong>10 minutes</strong>.</p>
-        <p style="color: #5A6474; font-size: 14px;">If you didn't create an Axios Pay account, ignore this email.</p>
+        <p style="color: #5A6474; font-size: 14px;">If you didn't request this action, ignore this email.</p>
         <p style="color: #5A6474; font-size: 14px;">Need help? Email us at <a href="mailto:info@axiospay.space" style="color: #C8772A;">info@axiospay.space</a></p>
 
         <hr style="border: none; border-top: 1px solid #E5E1DA; margin: 32px 0;">
         <p style="color: #9AA3AE; font-size: 12px;">Axios Pay — Cross-Border FX, Unlocked.</p>
       </div>
     `,
-    text: `Hi ${firstName},\n\nVerify your Axios Pay email.\n\nYour 6-digit code: ${otp}\n\n${verificationLink ? `Or click this link: ${verificationLink}\n\n` : ''}This code expires in 10 minutes.\n\nIf you didn't create an account, ignore this email.\n\nAxios Pay — info@axiospay.space`,
+    text: `Hi ${firstName},\n\nUse this Axios Pay verification code to continue.\n\nYour 6-digit code: ${otp}\n\n${verificationLink ? `Or click this link: ${verificationLink}\n\n` : ''}This code expires in 10 minutes.\n\nIf you didn't request this action, ignore this email.\n\nAxios Pay — info@axiospay.space`,
   });
 }
 
