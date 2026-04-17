@@ -1,12 +1,24 @@
 'use client';
 import axios, { AxiosInstance, AxiosRequestConfig } from 'axios';
 
-const isLocalBrowser =
-  typeof window !== 'undefined' &&
-  (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
-const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL ?? (isLocalBrowser ? 'http://localhost:8080' : '')).replace(/\/+$/, '');
+const CONFIGURED_API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL ?? '').replace(/\/+$/, '');
 const API_V1_PREFIX = '/api/v1';
 const API_PREFIX = '/api';
+
+const resolveApiBaseUrl = (): string => {
+  if (CONFIGURED_API_BASE_URL) {
+    return CONFIGURED_API_BASE_URL;
+  }
+
+  if (typeof window !== 'undefined') {
+    if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+      return 'http://localhost:8080';
+    }
+    return window.location.origin;
+  }
+
+  return '';
+};
 
 const withPrefix = (prefix: string, path: string): string => {
   if (path.startsWith('http://') || path.startsWith('https://')) {
@@ -33,22 +45,24 @@ function processQueue(error: unknown, token: string | null): void {
 }
 
 export const apiClient: AxiosInstance = axios.create({
-  baseURL: API_BASE_URL,
+  baseURL: CONFIGURED_API_BASE_URL || undefined,
   headers: { 'Content-Type': 'application/json' },
 });
 
 export const fundingClient: AxiosInstance = axios.create({
-  baseURL: API_BASE_URL,
+  baseURL: CONFIGURED_API_BASE_URL || undefined,
   headers: { 'Content-Type': 'application/json' },
 });
 
 const refreshClient: AxiosInstance = axios.create({
-  baseURL: API_BASE_URL,
+  baseURL: CONFIGURED_API_BASE_URL || undefined,
   headers: { 'Content-Type': 'application/json' },
 });
 
 // Request interceptor — attach access token
 apiClient.interceptors.request.use((config) => {
+  config.baseURL = config.baseURL || resolveApiBaseUrl();
+
   if (config.url) {
     config.url = withPrefix(API_V1_PREFIX, config.url);
   }
@@ -71,6 +85,8 @@ apiClient.interceptors.request.use((config) => {
 });
 
 fundingClient.interceptors.request.use((config) => {
+  config.baseURL = config.baseURL || resolveApiBaseUrl();
+
   if (config.url) {
     config.url = withPrefix(API_PREFIX, config.url);
   }
@@ -109,6 +125,7 @@ apiClient.interceptors.response.use(
 
         if (!refreshToken) throw new Error('No refresh token');
 
+        refreshClient.defaults.baseURL = resolveApiBaseUrl();
         const response = await refreshClient.post(withPrefix(API_V1_PREFIX, '/auth/refresh'), { refreshToken });
         const { accessToken: newAccessToken, refreshToken: newRefreshToken } = response.data;
 
