@@ -9,6 +9,7 @@ const initSchema = z.object({
   fullName: z.string().trim().min(2).max(120).optional(),
   name: z.string().trim().min(2).max(120).optional(),
   amount: z.number().positive(),
+  currency: z.string().trim().min(3).max(3).optional(),
   userId: z.string().min(1).optional(),
 });
 
@@ -41,7 +42,12 @@ export async function initiateInterswitchPayment(req: AuthRequest, res: Response
       email: payload.email,
       fullName: payload.fullName || payload.name || payload.email,
       amountMajor: payload.amount,
-      currency: '566',
+      currency: payload.currency || '566',
+    });
+    console.info('[Interswitch][Init] payload prepared', {
+      userId: req.userId,
+      txnRef: result.txnRef,
+      mode: result.mode,
     });
 
     res.status(200).json({
@@ -53,8 +59,11 @@ export async function initiateInterswitchPayment(req: AuthRequest, res: Response
         txnRef: result.txnRef,
         amountMinor: result.amountMinor,
         currency: result.currency,
+        customerEmail: result.customerEmail,
+        customerName: result.customerName,
         mode: result.mode,
         redirectUrl: result.redirectUrl,
+        redirectCheckoutUrl: result.redirectCheckoutUrl,
       },
     });
   } catch (error) {
@@ -100,6 +109,13 @@ export async function verifyInterswitchPayment(req: AuthRequest, res: Response):
       txnRef: payload.txnRef,
       expectedAmountMinor: payload.expectedAmountMinor,
       checkoutResponse: payload.checkoutResponse,
+    });
+    console.info('[Interswitch][Verify] decision', {
+      userId: req.userId,
+      txnRef: payload.txnRef,
+      status: result.status,
+      success: result.success,
+      alreadyProcessed: result.wasAlreadyProcessed,
     });
 
     res.status(200).json({

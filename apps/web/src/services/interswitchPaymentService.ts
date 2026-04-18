@@ -7,13 +7,16 @@ export interface InterswitchInitResponse {
   txnRef: string;
   amountMinor: number;
   currency: string;
+  customerEmail: string;
+  customerName: string;
   mode: 'TEST' | 'LIVE';
   redirectUrl: string;
+  redirectCheckoutUrl: string;
 }
 
 export interface InterswitchVerifyResponse {
   success: boolean;
-  status: 'success' | 'failed' | 'unverified' | 'pending';
+  status: 'success' | 'failed' | 'unverified' | 'pending' | 'cancelled';
   message: string;
   txnRef: string;
   amountMinor: number;
@@ -40,6 +43,19 @@ export interface WebpayCheckoutRequest {
   onComplete: (response: unknown) => void;
 }
 
+export interface HostedCheckoutLaunchOptions {
+  checkout: InterswitchInitResponse;
+  customerEmail: string;
+  customerName: string;
+  onComplete: (response: unknown) => void;
+  onFallback?: (reason: string) => void;
+}
+
+export interface HostedCheckoutLaunchResult {
+  launchedMode: 'inline' | 'redirect';
+  reason?: string;
+}
+
 declare global {
   interface Window {
     webpayCheckout?: (request: WebpayCheckoutRequest) => void;
@@ -51,8 +67,27 @@ const SCRIPT_URLS = {
   LIVE: 'https://newwebpay.interswitchng.com/inline-checkout.js',
 } as const;
 
+const DEFAULT_SCRIPT_TIMEOUT_MS = 15000;
+
 function resolveScriptUrl(mode: 'TEST' | 'LIVE'): string {
   return SCRIPT_URLS[mode];
+}
+
+function createTimeout(ms: number, message: string): Promise<never> {
+  return new Promise((_, reject) => {
+    window.setTimeout(() => reject(new Error(message)), ms);
+  });
+}
+
+function canOpenPopupWindow(): boolean {
+  const popup = window.open('', '_blank', 'width=1,height=1,left=0,top=0');
+  if (!popup) return false;
+  popup.close();
+  return true;
+}
+
+function redirectToHostedCheckout(checkoutUrl: string): void {
+  window.location.assign(checkoutUrl);
 }
 
 export async function initInterswitchFunding(payload: {
@@ -60,6 +95,7 @@ export async function initInterswitchFunding(payload: {
   email: string;
   fullName?: string;
   name?: string;
+  currency?: string;
   userId?: string;
 }): Promise<InterswitchInitResponse> {
   const response = await api.payments.initiateInterswitch(payload);
@@ -75,7 +111,7 @@ export async function verifyInterswitchFunding(payload: {
   return response.data.data as InterswitchVerifyResponse;
 }
 
-export async function loadInterswitchInlineScript(mode: 'TEST' | 'LIVE'): Promise<void> {
+export async function loadInterswitchInlineScript(mode: 'TEST' | 'LIVE', timeoutMs = DEFAULT_SCRIPT_TIMEOUT_MS): Promise<void> {
   if (typeof window === 'undefined') {
     throw new Error('Inline checkout is only available in the browser.');
   }
@@ -89,28 +125,40 @@ export async function loadInterswitchInlineScript(mode: 'TEST' | 'LIVE'): Promis
   const existingScript = Array.from(document.getElementsByTagName('script')).find(
     (script) => script.src === scriptUrl
   ) as HTMLScriptElement | undefined;
+
   if (existingScript) {
-    await new Promise<void>((resolve, reject) => {
-      if (window.webpayCheckout) {
-        resolve();
-        return;
-      }
+    await Promise.race([
+      new Promise<void>((resolve, reject) => {
+        if (window.webpayCheckout) {
+          resolve();
+          return;
+        }
 
-      existingScript.addEventListener('load', () => resolve(), { once: true });
-      existingScript.addEventListener('error', () => reject(new Error('Failed to load Interswitch script.')), { once: true });
-    });
+        existingScript.addEventListener('load', () => resolve(), { once: true });
+        existingScript.addEventListener('error', () => reject(new Error('Failed to load Interswitch checkout script.')), {
+          once: true,
+        });
+      }),
+      createTimeout(timeoutMs, 'Timed out loading Interswitch checkout script.'),
+    ]);
 
+    if (!window.webpayCheckout) {
+      throw new Error('Interswitch checkout script loaded but SDK is unavailable.');
+    }
     return;
   }
 
-  await new Promise<void>((resolve, reject) => {
-    const script = document.createElement('script');
-    script.src = scriptUrl;
-    script.async = true;
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error('Failed to load Interswitch script.'));
-    document.body.appendChild(script);
-  });
+  await Promise.race([
+    new Promise<void>((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = scriptUrl;
+      script.async = true;
+      script.onload = () => resolve();
+      script.onerror = () => reject(new Error('Failed to load Interswitch checkout script.'));
+      document.body.appendChild(script);
+    }),
+    createTimeout(timeoutMs, 'Timed out loading Interswitch checkout script.'),
+  ]);
 
   if (!window.webpayCheckout) {
     throw new Error('Interswitch checkout SDK did not initialize correctly.');
@@ -123,4 +171,50 @@ export function launchInlineCheckout(request: WebpayCheckoutRequest): void {
   }
 
   window.webpayCheckout(request);
+}
+
+export async function launchHostedInterswitchCheckout(
+  options: HostedCheckoutLaunchOptions
+): Promise<HostedCheckoutLaunchResult> {
+  const { checkout, customerEmail, customerName, onComplete, onFallback } = options;
+
+  if (typeof window === 'undefined') {
+    throw new Error('Checkout can only start in a browser context.');
+  }
+
+  if (!checkout.redirectCheckoutUrl) {
+    throw new Error('Redirect checkout URL is missing from payment initialization.');
+  }
+
+  try {
+    await loadInterswitchInlineScript(checkout.mode);
+
+    if (!canOpenPopupWindow()) {
+      const reason = 'Popup blocked. Redirecting to hosted checkout.';
+      onFallback?.(reason);
+      redirectToHostedCheckout(checkout.redirectCheckoutUrl);
+      return { launchedMode: 'redirect', reason };
+    }
+
+    launchInlineCheckout({
+      merchant_code: checkout.merchantCode,
+      pay_item_id: checkout.payItemId,
+      pay_item_name: checkout.payItemName,
+      txn_ref: checkout.txnRef,
+      amount: checkout.amountMinor,
+      currency: checkout.currency,
+      cust_email: customerEmail,
+      cust_name: customerName,
+      site_redirect_url: checkout.redirectUrl,
+      mode: checkout.mode,
+      onComplete,
+    });
+
+    return { launchedMode: 'inline' };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'Inline checkout failed. Redirecting to hosted checkout.';
+    onFallback?.(reason);
+    redirectToHostedCheckout(checkout.redirectCheckoutUrl);
+    return { launchedMode: 'redirect', reason };
+  }
 }

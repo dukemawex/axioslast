@@ -39,6 +39,11 @@ export default function FundCallbackPage() {
           return;
         }
 
+        if (data.status === 'cancelled') {
+          setStatus('failed');
+          return;
+        }
+
         setStatus('failed');
       })
       .catch(() => {
