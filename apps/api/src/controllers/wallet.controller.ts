@@ -331,7 +331,10 @@ export async function listBanks(req: AuthRequest, res: Response, next: NextFunct
 export async function resolveBankAccount(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const data = resolveAccountSchema.parse(req.body);
-    const bankCode = data.bankCode || data.institutionCode!;
+    const bankCode = data.bankCode?.trim() || data.institutionCode?.trim();
+    if (!bankCode) {
+      throw new Error('INVALID_PARAMETERS');
+    }
     const result = await walletService.resolveBankAccount(bankCode, data.accountNumber, {
       institutionCode: data.institutionCode,
       countryCode: data.countryCode,
@@ -350,7 +353,10 @@ export async function resolveBankAccount(req: AuthRequest, res: Response, next: 
 export async function verifyBankAccount(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const data = resolveAccountSchema.parse(req.body);
-    const bankCode = data.bankCode || data.institutionCode!;
+    const bankCode = data.bankCode?.trim() || data.institutionCode?.trim();
+    if (!bankCode) {
+      throw new Error('INVALID_PARAMETERS');
+    }
     const result = await walletService.verifyBankAccount({
       bankCode,
       institutionCode: data.institutionCode,
@@ -382,7 +388,10 @@ export async function verifyBankAccount(req: AuthRequest, res: Response, next: N
 export async function sendTransfer(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const data = sendMoneySchema.parse(req.body);
-    const bankCode = data.bankCode || data.institutionCode!;
+    const bankCode = data.bankCode?.trim() || data.institutionCode?.trim();
+    if (!bankCode) {
+      throw new Error('INVALID_PARAMETERS');
+    }
     const result = await walletService.withdrawToBank(req.userId!, {
       bankCode,
       sourceWalletId: data.sourceWalletId,

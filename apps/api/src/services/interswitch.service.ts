@@ -528,7 +528,7 @@ export async function resolveAccount(
     countryCode?: string;
     currency?: string;
   }
-): Promise<{ accountName: string }> {
+): Promise<{ accountName: string; bankName?: string; canCredit: boolean }> {
   const token = await getAccessToken();
   const endpoint = withPath(env.INTERSWITCH_TRANSFER_BASE_URL, env.INTERSWITCH_TRANSFER_NAME_ENQUIRY_PATH);
   const response = await axios.post(

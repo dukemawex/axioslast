@@ -901,17 +901,21 @@ export async function verifyBankAccount(params: {
   }
 
   const normalizedAccountNumber = normalizeAccountNumber(params.accountNumber, resolved.countryCode);
-  const resolvedBankCode = params.institutionCode?.trim() || params.bankCode;
+  const resolvedBankCode = params.institutionCode?.trim() || params.bankCode.trim();
   const verificationCacheKey = `payout:verify:v1:${providerResolution.provider.name}:${providerResolution.corridor.currency}:${providerResolution.corridor.countryCode}:${resolvedBankCode}:${normalizedAccountNumber}`;
   try {
     const cached = await redis.get(verificationCacheKey);
     if (cached) {
       const parsed = JSON.parse(cached) as BankAccountVerificationResult;
       if (parsed?.accountName) {
-        return {
+        const cachedVerification = {
           ...parsed,
           canCredit: parsed.canCredit ?? true,
         };
+        if (!cachedVerification.canCredit) {
+          throw new Error('ACCOUNT_NOT_CREDITABLE');
+        }
+        return cachedVerification;
       }
     }
   } catch {
@@ -974,7 +978,7 @@ export async function withdrawToBank(
   const sourceCurrency = params.senderCurrency
     ? normalizeTransferCurrency(params.senderCurrency)
     : resolved.currency;
-  const resolvedBankCode = params.institutionCode?.trim() || params.bankCode;
+  const resolvedBankCode = params.institutionCode?.trim() || params.bankCode.trim();
   const normalizedAccountNumber = normalizeAccountNumber(params.accountNumber, resolved.countryCode);
   let providerResolution: PayoutProviderResolution;
   try {
