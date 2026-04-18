@@ -24,6 +24,7 @@ import type {
 } from './payoutProviders/types';
 
 const FEE_RATE = new Decimal('0.015'); // 1.5%
+const IDEMPOTENT_REFERENCE_HASH_LENGTH = 32;
 const SUPPORTED_TRANSFER_CURRENCIES = ['NGN', 'UGX', 'KES', 'GHS', 'ZAR'] as const;
 const SUPPORTED_TRANSFER_COUNTRIES = ['NG', 'UG', 'KE', 'GH', 'SA'] as const;
 const COUNTRY_ALIASES: Record<string, (typeof SUPPORTED_TRANSFER_COUNTRIES)[number]> = {
@@ -153,6 +154,29 @@ export type BanksListResponse = SupportedBanksResponse | UnsupportedBanksRespons
 
 function normalizeAccountName(value: string): string {
   return value.trim().replace(/\s+/g, ' ').toUpperCase();
+}
+
+function normalizeIdempotencyKey(value?: string): string | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > 128) {
+    throw new Error('INVALID_PARAMETERS');
+  }
+  if (!/^[a-zA-Z0-9._:-]+$/.test(trimmed)) {
+    throw new Error('INVALID_PARAMETERS');
+  }
+  return trimmed;
+}
+
+function createReferenceSuffix(bytes: number = 8): string {
+  return crypto.randomBytes(bytes).toString('hex').toUpperCase();
+}
+
+function redactRecipientIdentifier(value: string): string {
+  const normalized = value.trim().toLowerCase();
+  if (normalized.length <= 2) return '***';
+  return `${normalized.slice(0, 2)}***`;
 }
 
 function maskEmail(email: string): string {
@@ -946,10 +970,10 @@ export async function withdrawToBank(
     .mul(exchangeRate)
     .toDecimalPlaces(CURRENCY_DECIMAL_PLACES[resolved.currency], Decimal.ROUND_DOWN);
 
-  const idempotencyKey = params.idempotencyKey?.trim();
+  const idempotencyKey = normalizeIdempotencyKey(params.idempotencyKey);
   const txRef = idempotencyKey
-    ? `AXP-WDR-${crypto.createHash('sha256').update(`${userId}:${idempotencyKey}`).digest('hex').slice(0, 24).toUpperCase()}`
-    : `AXP-WDR-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+    ? `AXP-WDR-${crypto.createHash('sha256').update(`${userId}:${idempotencyKey}`).digest('hex').slice(0, IDEMPOTENT_REFERENCE_HASH_LENGTH).toUpperCase()}`
+    : `AXP-WDR-${Date.now()}-${createReferenceSuffix()}`;
 
   if (idempotencyKey) {
     const existing = await prisma.transaction.findUnique({ where: { reference: txRef } });
@@ -960,7 +984,7 @@ export async function withdrawToBank(
         status: existing.status,
       });
       if (existing.userId !== userId) {
-        throw new Error('DUPLICATE_RESOURCE');
+        throw new Error('IDEMPOTENCY_KEY_CONFLICT');
       }
       return {
         status: existing.status === 'COMPLETED' ? 'SUCCESS' : existing.status === 'PROCESSING' ? 'PROCESSING' : 'FAILED',
@@ -1217,7 +1241,7 @@ export async function transferToAxiosUser(
   if (amount.lte(0)) throw new Error('INVALID_AMOUNT');
   console.info('[Transfer] Username transfer attempt', {
     userId,
-    recipientIdentifier,
+    redactedRecipientIdentifier: redactRecipientIdentifier(recipientIdentifier),
     amount: amount.toString(),
     senderCurrency: senderCurrency || null,
   });

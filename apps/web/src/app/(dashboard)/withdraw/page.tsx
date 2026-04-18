@@ -114,7 +114,8 @@ export default function WithdrawPage() {
 
   useEffect(() => {
     setAccountName('');
-    if (accountNumber.length < minAccountLength || !bankCode || mode !== 'bank') return;
+    if (mode !== 'bank') return;
+    if (accountNumber.length < minAccountLength || !bankCode) return;
     api.wallets
       .verifyBankAccount({
         bankCode,
@@ -316,7 +317,7 @@ export default function WithdrawPage() {
 
         {mode === 'bank' && (
           <div className="rounded-btn border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-            Card to Bank is not currently live. Use “Fund wallet then withdraw to bank”.
+            Withdrawals are processed only through wallet-to-bank corridors configured for your selected wallet currency.
           </div>
         )}
 

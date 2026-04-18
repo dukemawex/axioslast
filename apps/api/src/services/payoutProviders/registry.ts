@@ -37,15 +37,23 @@ export function resolvePayoutCorridor(currency: string, countryCode: string): Pa
 
 export function resolvePayoutProvider(currency: string, countryCode: string): PayoutProviderResolution {
   const corridor = resolvePayoutCorridor(currency, countryCode);
-
-  const provider =
-    corridor.currency === 'NGN'
-      ? resolveNgnProvider()
-      : corridor.currency === 'UGX'
-        ? resolveUgxProvider()
-        : corridor.currency === 'KES'
-          ? resolveKesProvider()
-          : resolveGhsProvider();
+  let provider = null;
+  switch (corridor.currency) {
+    case 'NGN':
+      provider = resolveNgnProvider();
+      break;
+    case 'UGX':
+      provider = resolveUgxProvider();
+      break;
+    case 'KES':
+      provider = resolveKesProvider();
+      break;
+    case 'GHS':
+      provider = resolveGhsProvider();
+      break;
+    default:
+      provider = null;
+  }
 
   if (!provider) {
     return {

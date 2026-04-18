@@ -44,7 +44,8 @@ export const interswitchPayoutProvider: PayoutProvider = {
   },
 
   async transferToBank(input: BankTransferInput): Promise<BankTransferResult> {
-    const transfer = await sendMoney('wallet-payout', {
+    const payoutProviderSystemUser = 'payout-provider-system';
+    const transfer = await sendMoney(payoutProviderSystemUser, {
       beneficiaryBankCode: input.bankCode,
       beneficiaryAccountNumber: input.accountNumber,
       beneficiaryAccountName: input.accountName,

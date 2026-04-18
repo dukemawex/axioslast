@@ -25,6 +25,7 @@ const ERROR_MAP: Record<string, { status: number; message: string }> = {
   UNSUPPORTED_CURRENCY: { status: 400, message: 'This currency is not supported for this operation' },
   COUNTRY_CURRENCY_MISMATCH: { status: 400, message: 'Country and currency do not match' },
   INVALID_PARAMETERS: { status: 400, message: 'Missing or invalid required fields' },
+  IDEMPOTENCY_KEY_CONFLICT: { status: 409, message: 'This idempotency key is already in use by another user' },
   RATE_LIMIT: { status: 429, message: 'Too many requests. Please try again shortly.' },
   INVALID_ACCOUNT_NUMBER: { status: 400, message: 'Invalid account number' },
   ACCOUNT_NAME_MISMATCH: { status: 400, message: 'Account verification name does not match the supplied beneficiary name' },
