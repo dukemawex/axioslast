@@ -74,13 +74,15 @@ export interface VerifyPaymentResult {
   amountMajor: number;
   currency: string;
   wasAlreadyProcessed: boolean;
-  providerResponseCode?: string;
-  providerResponseDescription?: string;
-  paymentReference?: string;
-  retrievalReferenceNumber?: string;
+  providerResponseCode: string | null;
+  providerResponseMessage: string | null;
+  paymentReference: string | null;
+  retrievalReferenceNumber: string | null;
 }
 
 const VERIFY_PATH = '/collections/api/v1/gettransaction.json';
+// Official Interswitch code for transactions awaiting final provider confirmation.
+const INTERSWITCH_PENDING_RESPONSE_CODE = '09';
 
 const INTEGRATION_MODE = env.INTERSWITCH_MODE;
 
@@ -214,6 +216,18 @@ async function requeryPayment(txnRef: string, amountMinor: number): Promise<Requ
   return response.data;
 }
 
+/**
+ * Builds a non-secret diagnostic URL for verify logs so operators can replay
+ * the exact requery path/params when troubleshooting provider responses.
+ */
+function buildRequeryUrl(txnRef: string, amountMinor: number): string {
+  const url = new URL(`${VERIFY_BASE_URL}${VERIFY_PATH}`);
+  url.searchParams.set('merchantcode', env.INTERSWITCH_MERCHANT_CODE);
+  url.searchParams.set('transactionreference', txnRef);
+  url.searchParams.set('amount', String(amountMinor));
+  return url.toString();
+}
+
 export class PaymentService {
   async initializeInterswitchPayment(input: InitPaymentInput): Promise<InitPaymentResult> {
     if (!env.INTERSWITCH_MERCHANT_CODE || !env.INTERSWITCH_PAY_ITEM_ID) {
@@ -327,6 +341,7 @@ export class PaymentService {
     console.info('[Interswitch][Verify] verification started', {
       txnRef: payment.txnRef,
       userId: payment.userId,
+      expectedAmountMinor: input.expectedAmountMinor ?? Number(payment.amountMinor),
       currentStatus: payment.status,
     });
 
@@ -340,10 +355,10 @@ export class PaymentService {
         amountMajor: Number(payment.amountMajor),
         currency: payment.currency,
         wasAlreadyProcessed: true,
-        providerResponseCode: payment.providerResponseCode || undefined,
-        providerResponseDescription: payment.providerResponseDescription || undefined,
-        paymentReference: payment.paymentReference || undefined,
-        retrievalReferenceNumber: payment.retrievalReferenceNumber || undefined,
+        providerResponseCode: payment.providerResponseCode || null,
+        providerResponseMessage: payment.providerResponseMessage || null,
+        paymentReference: payment.paymentReference || null,
+        retrievalReferenceNumber: payment.retrievalReferenceNumber || null,
       };
     }
     if (payment.status === 'CANCELLED') {
@@ -356,6 +371,10 @@ export class PaymentService {
         amountMajor: Number(payment.amountMajor),
         currency: payment.currency,
         wasAlreadyProcessed: true,
+        providerResponseCode: payment.providerResponseCode || null,
+        providerResponseMessage: payment.providerResponseMessage || null,
+        paymentReference: payment.paymentReference || null,
+        retrievalReferenceNumber: payment.retrievalReferenceNumber || null,
       };
     }
 
@@ -404,20 +423,26 @@ export class PaymentService {
         amountMajor: Number(payment.amountMajor),
         currency: payment.currency,
         wasAlreadyProcessed: false,
+        providerResponseCode: null,
+        providerResponseMessage: 'Checkout cancelled by user',
+        paymentReference: payment.paymentReference || null,
+        retrievalReferenceNumber: payment.retrievalReferenceNumber || null,
       };
     }
 
     let verifyRaw: RequeryResponse;
     try {
+      const requeryUrl = buildRequeryUrl(payment.txnRef, expectedAmountMinor);
       console.info('[Interswitch][Verify] sending confirmation request', {
-        baseUrl: VERIFY_BASE_URL,
         txnRef: payment.txnRef,
-        amount: expectedAmountMinor,
+        expectedAmountMinor,
+        currentDbStatus: payment.status,
+        requeryUrl,
       });
       verifyRaw = await requeryPayment(payment.txnRef, expectedAmountMinor);
       console.info('[Interswitch][Verify] confirmation response received', {
         txnRef: payment.txnRef,
-        responseCode: verifyRaw.ResponseCode || verifyRaw.responseCode || '',
+        rawResponseBody: verifyRaw,
       });
     } catch (error) {
       await prisma.interswitchPayment.update({
@@ -442,6 +467,10 @@ export class PaymentService {
         amountMajor: Number(payment.amountMajor),
         currency: payment.currency,
         wasAlreadyProcessed: false,
+        providerResponseCode: null,
+        providerResponseMessage: error instanceof Error ? error.message : 'Requery failed',
+        paymentReference: payment.paymentReference || null,
+        retrievalReferenceNumber: payment.retrievalReferenceNumber || null,
       };
     }
 
@@ -452,58 +481,78 @@ export class PaymentService {
       normalized.merchantReference === payment.txnRef;
 
     if (!isVerifiedSuccess) {
-      const failureStatus: InterswitchFundingStatus = normalized.responseCode ? 'FAILED' : 'UNVERIFIED';
+      // Interswitch code 09 indicates the transaction is accepted but awaiting final provider confirmation.
+      const failureStatus: InterswitchFundingStatus =
+        normalized.responseCode === INTERSWITCH_PENDING_RESPONSE_CODE
+          ? 'PENDING'
+          : normalized.responseCode
+            ? 'FAILED'
+            : 'UNVERIFIED';
+      const failureMessage =
+        failureStatus === 'PENDING'
+          ? normalized.responseDescription || 'Payment is pending confirmation'
+          : normalized.responseDescription || 'Payment verification failed';
 
       await prisma.$transaction(async (tx) => {
         await tx.interswitchPayment.update({
           where: { id: payment.id },
-        data: {
-          status: failureStatus,
-          providerResponseCode: normalized.responseCode || null,
-          providerResponseMessage: normalized.responseDescription || 'Payment verification failed',
-          providerResponseDescription: normalized.responseDescription || 'Payment verification failed',
-          merchantReference: normalized.merchantReference || null,
-          paymentReference: normalized.paymentReference || null,
-          retrievalReferenceNumber: normalized.retrievalReferenceNumber || null,
-          rawVerifyResponse: {
-            checkoutResponse: input.checkoutResponse ?? null,
-            requeryResponse: toJsonValue(verifyRaw),
-          } as Prisma.InputJsonValue,
-        },
-      });
-
-        await tx.transaction.updateMany({
-          where: {
-            reference: payment.txnRef,
-            userId: payment.userId,
-            status: 'PENDING',
-          },
           data: {
-            status: 'FAILED',
-            metadata: mergeMetadata(payment.rawInitPayload, {
-              providerResponseCode: normalized.responseCode,
-              providerResponseDescription: normalized.responseDescription,
-              merchantReference: normalized.merchantReference,
-              paymentReference: normalized.paymentReference,
-              retrievalReferenceNumber: normalized.retrievalReferenceNumber,
-            }),
+            status: failureStatus,
+            providerResponseCode: normalized.responseCode || null,
+            providerResponseMessage: failureMessage,
+            providerResponseDescription: failureMessage,
+            merchantReference: normalized.merchantReference || null,
+            paymentReference: normalized.paymentReference || null,
+            retrievalReferenceNumber: normalized.retrievalReferenceNumber || null,
+            rawVerifyResponse: {
+              checkoutResponse: input.checkoutResponse ?? null,
+              requeryResponse: toJsonValue(verifyRaw),
+            } as Prisma.InputJsonValue,
           },
         });
+
+        if (failureStatus !== 'PENDING') {
+          await tx.transaction.updateMany({
+            where: {
+              reference: payment.txnRef,
+              userId: payment.userId,
+              status: 'PENDING',
+            },
+            data: {
+              status: 'FAILED',
+              metadata: mergeMetadata(payment.rawInitPayload, {
+                providerResponseCode: normalized.responseCode,
+                providerResponseDescription: failureMessage,
+                merchantReference: normalized.merchantReference,
+                paymentReference: normalized.paymentReference,
+                retrievalReferenceNumber: normalized.retrievalReferenceNumber,
+              }),
+            },
+          });
+        }
       });
 
+      const mappedFailureStatus = mapStatus(failureStatus);
+      console.info('[Interswitch][Verify] final approval decision', {
+        txnRef: payment.txnRef,
+        success: false,
+        status: mappedFailureStatus,
+        providerResponseCode: normalized.responseCode || null,
+        providerResponseMessage: failureMessage,
+      });
       return {
         success: false,
-        status: mapStatus(failureStatus),
-        message: normalized.responseDescription || 'Payment verification failed',
+        status: mappedFailureStatus,
+        message: failureMessage,
         txnRef: payment.txnRef,
         amountMinor: Number(payment.amountMinor),
         amountMajor: Number(payment.amountMajor),
         currency: payment.currency,
         wasAlreadyProcessed: false,
-        providerResponseCode: normalized.responseCode || undefined,
-        providerResponseDescription: normalized.responseDescription || undefined,
-        paymentReference: normalized.paymentReference || undefined,
-        retrievalReferenceNumber: normalized.retrievalReferenceNumber || undefined,
+        providerResponseCode: normalized.responseCode || null,
+        providerResponseMessage: failureMessage,
+        paymentReference: normalized.paymentReference || null,
+        retrievalReferenceNumber: normalized.retrievalReferenceNumber || null,
       };
     }
 
@@ -585,20 +634,29 @@ export class PaymentService {
 
     const wasAlreadyProcessed = !transitionResult.didCredit;
     const status = mapStatus((transitionResult.latestStatus as InterswitchFundingStatus) || 'SUCCESS');
+    const message = status === 'success' ? 'Payment verified and wallet credited' : 'Payment already processed';
+    console.info('[Interswitch][Verify] final approval decision', {
+      txnRef: payment.txnRef,
+      success: status === 'success',
+      status,
+      providerResponseCode: normalized.responseCode || null,
+      providerResponseMessage: normalized.responseDescription || 'Approved',
+      wasAlreadyProcessed,
+    });
 
     return {
       success: status === 'success',
       status,
-      message: status === 'success' ? 'Payment verified and wallet credited' : 'Payment already processed',
+      message,
       txnRef: payment.txnRef,
       amountMinor: Number(payment.amountMinor),
       amountMajor: Number(payment.amountMajor),
       currency: payment.currency,
       wasAlreadyProcessed,
-      providerResponseCode: normalized.responseCode || undefined,
-      providerResponseDescription: normalized.responseDescription || undefined,
-      paymentReference: normalized.paymentReference || undefined,
-      retrievalReferenceNumber: normalized.retrievalReferenceNumber || undefined,
+      providerResponseCode: normalized.responseCode || null,
+      providerResponseMessage: normalized.responseDescription || 'Approved',
+      paymentReference: normalized.paymentReference || null,
+      retrievalReferenceNumber: normalized.retrievalReferenceNumber || null,
     };
   }
 }

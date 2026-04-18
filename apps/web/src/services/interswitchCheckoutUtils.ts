@@ -13,3 +13,7 @@ export function inferCheckoutCancelled(checkoutResponse: unknown): boolean {
   const text = String(maybeCode || '').toLowerCase();
   return text.includes('cancel') || text.includes('close');
 }
+
+export function isVerifiedFundingSuccess(result: { success: boolean; status: string }): boolean {
+  return result.success === true && result.status === 'success';
+}

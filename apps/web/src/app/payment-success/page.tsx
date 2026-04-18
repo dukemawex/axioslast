@@ -3,6 +3,7 @@
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { verifyInterswitchFunding } from '@/services/interswitchPaymentService';
+import { isVerifiedFundingSuccess } from '@/services/interswitchCheckoutUtils';
 
 type VerifyState = 'verifying' | 'success' | 'failed' | 'pending';
 
@@ -27,10 +28,17 @@ function PaymentSuccessContent() {
       }
 
       try {
+        console.info('[Interswitch][Frontend] redirect return params received', {
+          txnref: searchParams.get('txnref') || '',
+          ref: searchParams.get('ref') || '',
+        });
+        console.info('[Interswitch][Frontend] verify trigger from redirect return', {
+          txnRef,
+        });
         const result = await verifyInterswitchFunding({ txnRef });
         if (!active) return;
 
-        if (result.status === 'success') {
+        if (isVerifiedFundingSuccess(result)) {
           setState('success');
           setMessage('Payment verified and wallet credited successfully.');
           return;
@@ -63,7 +71,7 @@ function PaymentSuccessContent() {
     return () => {
       active = false;
     };
-  }, [txnRef]);
+  }, [searchParams, txnRef]);
 
   return (
     <main className="max-w-md mx-auto p-6 space-y-4">

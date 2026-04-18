@@ -118,10 +118,7 @@ export async function verifyInterswitchPayment(req: AuthRequest, res: Response):
       alreadyProcessed: result.wasAlreadyProcessed,
     });
 
-    res.status(200).json({
-      success: result.success,
-      data: result,
-    });
+    res.status(200).json(result);
   } catch (error) {
     if (error instanceof z.ZodError) {
       res.status(400).json({

@@ -10,7 +10,7 @@ import {
   launchHostedInterswitchCheckout,
   verifyInterswitchFunding,
 } from '@/services/interswitchPaymentService';
-import { inferCheckoutCancelled } from '@/services/interswitchCheckoutUtils';
+import { inferCheckoutCancelled, isVerifiedFundingSuccess } from '@/services/interswitchCheckoutUtils';
 
 type PaymentUiState = 'idle' | 'initializing' | 'checkout' | 'verifying' | 'success' | 'failed' | 'unverified' | 'cancelled';
 
@@ -98,6 +98,14 @@ export function DepositView() {
         customerName,
         onFallback: (reason) => setStatusMessage(reason),
         onComplete: async (checkoutResponse: unknown) => {
+          console.info('[Interswitch][Frontend] verify trigger from checkout callback', {
+            txnRef: initResult.txnRef,
+          });
+          if (inferCheckoutCancelled(checkoutResponse)) {
+            setUiState('cancelled');
+            setStatusMessage('Payment cancelled. Wallet not credited.');
+            return;
+          }
           setUiState('verifying');
           setStatusMessage('Verifying payment...');
 
@@ -108,7 +116,7 @@ export function DepositView() {
               checkoutResponse,
             });
 
-            if (verifyResult.status === 'success') {
+            if (isVerifiedFundingSuccess(verifyResult)) {
               setUiState('success');
               setStatusMessage('Payment approved and wallet credited successfully.');
               await refreshWallets();
@@ -121,7 +129,7 @@ export function DepositView() {
               return;
             }
 
-            if (verifyResult.status === 'cancelled' || inferCheckoutCancelled(checkoutResponse)) {
+            if (verifyResult.status === 'cancelled') {
               setUiState('cancelled');
               setStatusMessage('Payment cancelled. Wallet not credited.');
               return;
