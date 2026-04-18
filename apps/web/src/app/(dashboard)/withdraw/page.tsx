@@ -12,6 +12,17 @@ import { useAuthStore } from '@/store/authStore';
 interface Bank {
   code: string;
   name: string;
+  countryCode: string;
+  currency: string;
+}
+
+interface BanksResponse {
+  success: boolean;
+  status?: 'unsupported_corridor';
+  message?: string;
+  currency?: string;
+  countryCode?: string;
+  banks: Bank[];
 }
 
 interface Wallet {
@@ -38,7 +49,7 @@ export default function WithdrawPage() {
   const [destinationCountryCode, setDestinationCountryCode] = useState('NG');
   const [narration, setNarration] = useState('');
   const [recipientUsername, setRecipientUsername] = useState('');
-  const [mode, setMode] = useState<'bank' | 'card' | 'axios'>('bank');
+  const [mode, setMode] = useState<'bank' | 'axios'>('bank');
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
   const [pinOpen, setPinOpen] = useState(false);
@@ -51,14 +62,17 @@ export default function WithdrawPage() {
   const destinationCurrency = selectedDestinationCountry.currency;
   const minAccountLength = ACCOUNT_NUMBER_MIN_BY_COUNTRY[selectedDestinationCountry.code] ?? 10;
 
-  const { data: banks } = useQuery({
-    queryKey: ['banks', destinationCountryCode],
+  const { data: banksResponse, isLoading: banksLoading } = useQuery({
+    queryKey: ['banks', sourceCurrency, destinationCountryCode],
     queryFn: () =>
       api.wallets
         .getBanks({ currency: destinationCurrency, countryCode: destinationCountryCode })
-        .then((r) => r.data as Bank[]),
+        .then((r) => r.data as BanksResponse),
     enabled: Boolean(destinationCountryCode),
   });
+
+  const banks = banksResponse?.banks || [];
+  const corridorUnsupported = banksResponse?.success === false;
 
   const { data: wallets } = useQuery({
     queryKey: ['wallets'],
@@ -85,8 +99,11 @@ export default function WithdrawPage() {
 
   useEffect(() => {
     const preferredCountry = PILOT_COUNTRIES.find((entry) => entry.currency === sourceCurrency)?.code;
-    if (preferredCountry && destinationCountryCode === 'NG') {
+    if (preferredCountry && destinationCountryCode !== preferredCountry) {
       setDestinationCountryCode(preferredCountry);
+      setBankCode('');
+      setAccountNumber('');
+      setAccountName('');
     }
   }, [sourceCurrency, destinationCountryCode]);
 
@@ -97,9 +114,9 @@ export default function WithdrawPage() {
 
   useEffect(() => {
     setAccountName('');
-    if (accountNumber.length < minAccountLength || !bankCode || (mode !== 'bank' && mode !== 'card')) return;
+    if (accountNumber.length < minAccountLength || !bankCode || mode !== 'bank') return;
     api.wallets
-      .resolveBankAccount({
+      .verifyBankAccount({
         bankCode,
         accountNumber,
         currency: destinationCurrency,
@@ -129,17 +146,7 @@ export default function WithdrawPage() {
             },
             pinToken
           )
-        : mode === 'card'
-          ? api.wallets.sendTransferViaCard({
-              bankCode,
-              accountNumber,
-              accountName,
-              amount: Number(amount),
-              narration: narration || undefined,
-              currency: destinationCurrency,
-              countryCode: destinationCountryCode,
-            })
-          : api.wallets.transferToAxiosUser(
+        : api.wallets.transferToAxiosUsername(
               {
                 recipientUsername,
                 amount: Number(amount),
@@ -155,14 +162,10 @@ export default function WithdrawPage() {
           r.data?.status === 'SUCCESS'
             ? mode === 'bank'
               ? `Withdrawal successful (${sourceCurrency} -> ${destinationCurrency})`
-              : mode === 'card'
-                ? `Card transfer successful (${destinationCurrency})`
-                : `Transfer successful (${sourceCurrency})`
+              : `Transfer successful (${sourceCurrency})`
             : mode === 'bank'
               ? 'Withdrawal failed'
-              : mode === 'card'
-                ? 'Card transfer failed'
-                : 'Transfer failed'
+              : 'Transfer failed'
         )
       )
       .catch((err: unknown) => {
@@ -202,7 +205,7 @@ export default function WithdrawPage() {
         </p>
         <h1 className="mt-3 font-display text-[clamp(1.5rem,4vw,2.5rem)] font-bold text-text-primary">Withdraw & Transfer</h1>
         <p className="mt-2 text-sm text-text-secondary">
-          Send funds internally to Axios Pay usernames, to external banks from wallet balance, or directly by card via Interswitch.
+          Send funds internally to Axios Pay usernames or withdraw from wallet balance to a verified local bank account.
         </p>
       </div>
 
@@ -214,13 +217,6 @@ export default function WithdrawPage() {
             className={`rounded-btn px-3 py-2 text-sm font-medium transition ${mode === 'bank' ? 'bg-white text-slate-900 shadow-sm' : 'text-text-secondary hover:text-text-primary'}`}
           >
             Wallet to Bank
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('card')}
-            className={`rounded-btn px-3 py-2 text-sm font-medium transition ${mode === 'card' ? 'bg-white text-slate-900 shadow-sm' : 'text-text-secondary hover:text-text-primary'}`}
-          >
-            Card to Bank
           </button>
           <button
             type="button"
@@ -253,21 +249,14 @@ export default function WithdrawPage() {
           Available {sourceCurrency} balance: {selectedBalance.toFixed(sourceCurrency === 'UGX' ? 0 : 2)}
         </p>
 
-        {(mode === 'bank' || mode === 'card') ? (
+        {mode === 'bank' ? (
           <>
             <div className="space-y-1">
-              <label className="text-sm font-medium text-text-primary">Destination Country</label>
-              <select
-                value={destinationCountryCode}
-                onChange={(e) => setDestinationCountryCode(e.target.value)}
-                className="w-full px-3 py-2.5 rounded-btn border border-border text-text-primary bg-surface focus:outline-none focus:ring-2 focus:ring-brand-amber"
-              >
-                {PILOT_COUNTRIES.map((country) => (
-                  <option key={country.code} value={country.code}>
-                    {country.flag} {country.name} ({country.currency})
-                  </option>
-                ))}
-              </select>
+              <label className="text-sm font-medium text-text-primary">Payout Corridor</label>
+              <div className="w-full px-3 py-2.5 rounded-btn border border-border text-text-primary bg-subtle">
+                {selectedDestinationCountry.flag} {selectedDestinationCountry.name} ({destinationCurrency})
+              </div>
+              <p className="text-xs text-text-muted">Banks are filtered to this wallet currency corridor only.</p>
             </div>
 
             <div className="space-y-1">
@@ -278,12 +267,18 @@ export default function WithdrawPage() {
                 className="w-full px-3 py-2.5 rounded-btn border border-border text-text-primary bg-surface focus:outline-none focus:ring-2 focus:ring-brand-amber"
               >
                 <option value="">Select bank</option>
-                {(banks || []).map((bank) => (
+                {banks.map((bank) => (
                   <option key={bank.code} value={bank.code}>
                     {bank.name}
                   </option>
                 ))}
               </select>
+              {banksLoading && <p className="text-xs text-text-muted">Loading banks…</p>}
+              {corridorUnsupported && (
+                <p className="text-xs text-amber-700">
+                  {banksResponse?.message || `Bank payouts are not yet configured for ${sourceCurrency}.`}
+                </p>
+              )}
             </div>
 
             <div className="space-y-1">
@@ -319,6 +314,12 @@ export default function WithdrawPage() {
           </div>
         )}
 
+        {mode === 'bank' && (
+          <div className="rounded-btn border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            Card to Bank is not currently live. Use “Fund wallet then withdraw to bank”.
+          </div>
+        )}
+
         <div className="space-y-1">
           <label className="text-sm font-medium text-text-primary">Amount ({sourceCurrency})</label>
           <input
@@ -343,13 +344,13 @@ export default function WithdrawPage() {
           onClick={requestWithdraw}
           loading={loading}
           disabled={
-            (mode === 'bank' || mode === 'card')
-              ? (!bankCode || accountNumber.length < minAccountLength || !accountName || Number(amount) < 1000)
+            mode === 'bank'
+              ? (corridorUnsupported || !bankCode || accountNumber.length < minAccountLength || !accountName || Number(amount) < 1000)
               : (!recipientUsername || Number(amount) < 100)
           }
           className="w-full"
         >
-          {mode === 'bank' ? 'Withdraw to Bank (Wallet)' : mode === 'card' ? 'Transfer to Bank (Card)' : 'Transfer to Axios Username'}
+          {mode === 'bank' ? 'Withdraw to Bank (Wallet)' : 'Transfer to Axios Username'}
         </Button>
 
         {message && <div className="p-3 bg-brand-bg rounded-btn text-sm text-text-primary">{message}</div>}

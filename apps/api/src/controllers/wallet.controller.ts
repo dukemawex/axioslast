@@ -85,6 +85,18 @@ const transferToAxiosUserSchema = z.object({
   }
 });
 
+const transferToAxiosUsernameSchema = z.object({
+  recipientUsername: z
+    .string()
+    .trim()
+    .min(3)
+    .max(30)
+    .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{1,28}[a-zA-Z0-9]$/),
+  amount: z.number().positive().min(100),
+  narration: z.string().max(200).optional(),
+  senderCurrency: z.enum(['NGN', 'UGX', 'KES', 'GHS', 'ZAR']).optional(),
+});
+
 const paycodeSchema = z.object({
   amount: z.number().positive(),
 });
@@ -312,6 +324,33 @@ export async function resolveBankAccount(req: AuthRequest, res: Response, next: 
   }
 }
 
+export async function verifyBankAccount(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = resolveAccountSchema.parse(req.body);
+    const result = await walletService.verifyBankAccount({
+      bankCode: data.bankCode,
+      accountNumber: data.accountNumber,
+      countryCode: data.countryCode,
+      currency: data.currency,
+    });
+    res.json({
+      success: true,
+      accountName: result.accountName,
+      accountNumber: result.accountNumber,
+      bankCode: result.bankCode,
+      bankName: result.bankName,
+      currency: result.currency,
+      countryCode: result.countryCode,
+    });
+  } catch (err) {
+    if (err instanceof z.ZodError) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', details: err.errors });
+      return;
+    }
+    next(err);
+  }
+}
+
 export async function sendTransfer(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const data = sendMoneySchema.parse(req.body);
@@ -325,6 +364,7 @@ export async function sendTransfer(req: AuthRequest, res: Response, next: NextFu
       senderCurrency: data.senderCurrency,
       countryCode: data.countryCode,
       currency: data.currency,
+      idempotencyKey: req.header('X-Idempotency-Key') || undefined,
     });
     res.json(result);
   } catch (err) {
@@ -364,6 +404,27 @@ export async function transferToAxiosUser(req: AuthRequest, res: Response, next:
     const result = await walletService.transferToAxiosUser(
       req.userId!,
       data.recipientUsername || data.recipientEmail!,
+      data.amount,
+      data.narration,
+      req.header('X-Pin-Token') || undefined,
+      data.senderCurrency
+    );
+    res.json(result);
+  } catch (err) {
+    if (err instanceof z.ZodError) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', details: err.errors });
+      return;
+    }
+    next(err);
+  }
+}
+
+export async function transferToAxiosUsername(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = transferToAxiosUsernameSchema.parse(req.body);
+    const result = await walletService.transferToAxiosUser(
+      req.userId!,
+      data.recipientUsername,
       data.amount,
       data.narration,
       req.header('X-Pin-Token') || undefined,

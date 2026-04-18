@@ -210,14 +210,19 @@ export const api = {
     getBanks: (params?: { countryCode?: string; currency?: string }) =>
       apiClient.get('/wallets/transfers/banks', { params }),
     resolveBankAccount: (data: unknown) => apiClient.post('/wallets/transfers/resolve', data),
+    verifyBankAccount: (data: unknown) => apiClient.post('/wallets/transfers/verify-bank-account', data),
     sendTransfer: (data: TransferRequest, pinToken?: string) =>
-      apiClient.post('/wallets/transfers/send', data, {
+      apiClient.post('/wallets/transfers/bank', data, {
         headers: pinToken ? { 'X-Pin-Token': pinToken } : undefined,
       }),
     sendTransferViaCard: (data: CardTransferRequest) =>
       apiClient.post('/wallets/transfers/send-card', data),
     transferToAxiosUser: (data: InternalTransferRequest, pinToken?: string) =>
       apiClient.post('/wallets/transfers/internal', data, {
+        headers: pinToken ? { 'X-Pin-Token': pinToken } : undefined,
+      }),
+    transferToAxiosUsername: (data: InternalTransferRequest, pinToken?: string) =>
+      apiClient.post('/wallets/transfers/username', data, {
         headers: pinToken ? { 'X-Pin-Token': pinToken } : undefined,
       }),
     generatePaycode: (data: unknown) => apiClient.post('/wallets/paycodes', data),

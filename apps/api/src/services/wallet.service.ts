@@ -9,13 +9,19 @@ import {
   queryTransaction,
   initiateRefund,
   createPaymentLink as createPaymentLinkProvider,
-  getBankList,
-  resolveAccount,
   sendMoney,
   chargeToken,
 } from './interswitch.service';
 import { verifyPinToken } from './pin.service';
 import { sendDepositConfirmationEmail } from './email.service';
+import { resolvePayoutProvider } from './payoutProviders/registry';
+import type {
+  BankAccountVerificationResult,
+  PayoutBank,
+  PayoutCountryCode,
+  PayoutCurrency,
+  PayoutProviderResolution,
+} from './payoutProviders/types';
 
 const FEE_RATE = new Decimal('0.015'); // 1.5%
 const SUPPORTED_TRANSFER_CURRENCIES = ['NGN', 'UGX', 'KES', 'GHS', 'ZAR'] as const;
@@ -124,6 +130,29 @@ function resolveCountryAndCurrency(params: {
   }
 
   return { countryCode: 'NG', currency: 'NGN' };
+}
+
+type SupportedBanksResponse = {
+  success: true;
+  currency: string;
+  countryCode: string;
+  provider: string;
+  banks: PayoutBank[];
+};
+
+type UnsupportedBanksResponse = {
+  success: false;
+  status: 'unsupported_corridor';
+  message: string;
+  currency: string;
+  countryCode: string;
+  banks: [];
+};
+
+export type BanksListResponse = SupportedBanksResponse | UnsupportedBanksResponse;
+
+function normalizeAccountName(value: string): string {
+  return value.trim().replace(/\s+/g, ' ').toUpperCase();
 }
 
 function maskEmail(email: string): string {
@@ -687,40 +716,83 @@ export async function deactivatePaymentLink(userId: string, id: string) {
   });
 }
 
-export async function listBanksCached(params?: { countryCode?: string; currency?: string }) {
+export async function listBanksCached(params?: { countryCode?: string; currency?: string }): Promise<BanksListResponse> {
   const resolved = resolveCountryAndCurrency({
     countryCode: params?.countryCode,
     currency: params?.currency,
   });
 
-  if (process.env.NODE_ENV !== 'production') {
-    return [
-      { code: `${resolved.countryCode}001`, name: `${resolved.countryCode} Axios Mock Bank` },
-      { code: `${resolved.countryCode}002`, name: `${resolved.countryCode} Sandbox Trust Bank` },
-      { code: `${resolved.countryCode}003`, name: `${resolved.countryCode} Demo National Bank` },
-    ];
+  let providerResolution: PayoutProviderResolution;
+  try {
+    providerResolution = resolvePayoutProvider(resolved.currency, resolved.countryCode);
+  } catch (error) {
+    if (error instanceof Error && (error.message === 'UNSUPPORTED_CURRENCY' || error.message === 'COUNTRY_CURRENCY_MISMATCH')) {
+      return {
+        success: false,
+        status: 'unsupported_corridor',
+        message: `Bank payouts are not yet configured for ${resolved.currency}`,
+        currency: resolved.currency,
+        countryCode: resolved.countryCode,
+        banks: [],
+      };
+    }
+    throw error;
   }
-  const cacheKey = `interswitch:banks:v1:${resolved.countryCode}:${resolved.currency}`;
+  console.info('[Payout] Bank list provider selection', {
+    currency: resolved.currency,
+    countryCode: resolved.countryCode,
+    supported: providerResolution.supported,
+    provider: providerResolution.supported ? providerResolution.provider.name : 'unsupported',
+  });
+
+  if (!providerResolution.supported) {
+    console.warn('[Payout] Unsupported corridor for bank list', {
+      currency: resolved.currency,
+      countryCode: resolved.countryCode,
+    });
+    return {
+      success: false,
+      status: 'unsupported_corridor',
+      message: providerResolution.message,
+      currency: providerResolution.corridor.currency,
+      countryCode: providerResolution.corridor.countryCode,
+      banks: [],
+    };
+  }
+
+  const cacheKey = `payout:banks:v2:${providerResolution.provider.name}:${resolved.countryCode}:${resolved.currency}`;
   try {
     const cached = await redis.get(cacheKey);
     if (cached) {
-      const parsed = JSON.parse(cached) as Array<{ code: string; name: string }>;
-      if (Array.isArray(parsed)) return parsed;
+      const parsed = JSON.parse(cached) as PayoutBank[];
+      if (Array.isArray(parsed)) {
+        return {
+          success: true,
+          provider: providerResolution.provider.name,
+          currency: providerResolution.corridor.currency,
+          countryCode: providerResolution.corridor.countryCode,
+          banks: parsed,
+        };
+      }
     }
   } catch {
     // ignore cache read issues
   }
 
-  const banks = await getBankList({
-    countryCode: resolved.countryCode,
-    currency: resolved.currency,
-  });
+  const banks = await providerResolution.provider.listBanks(providerResolution.corridor);
   try {
     await redis.set(cacheKey, JSON.stringify(banks), 'EX', 24 * 60 * 60);
   } catch {
     // ignore cache write issues
   }
-  return banks;
+
+  return {
+    success: true,
+    provider: providerResolution.provider.name,
+    currency: providerResolution.corridor.currency,
+    countryCode: providerResolution.corridor.countryCode,
+    banks,
+  };
 }
 
 export async function resolveBankAccount(
@@ -728,19 +800,75 @@ export async function resolveBankAccount(
   accountNumber: string,
   params?: { countryCode?: string; currency?: string }
 ) {
+  const verification = await verifyBankAccount({
+    bankCode,
+    accountNumber,
+    countryCode: params?.countryCode,
+    currency: params?.currency,
+  });
+  return { accountName: verification.accountName };
+}
+
+export async function verifyBankAccount(params: {
+  bankCode: string;
+  accountNumber: string;
+  countryCode?: string;
+  currency?: string;
+}): Promise<BankAccountVerificationResult> {
   const resolved = resolveCountryAndCurrency({
     countryCode: params?.countryCode,
     currency: params?.currency,
   });
-  const normalizedAccountNumber = normalizeAccountNumber(accountNumber, resolved.countryCode);
-
-  if (process.env.NODE_ENV !== 'production') {
-    return { accountName: `${resolved.countryCode} Mock User ${normalizedAccountNumber.slice(-4)}` };
+  let providerResolution: PayoutProviderResolution;
+  try {
+    providerResolution = resolvePayoutProvider(resolved.currency, resolved.countryCode);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'UNSUPPORTED_CURRENCY') {
+      throw new Error('UNSUPPORTED_CORRIDOR');
+    }
+    throw error;
   }
-  return resolveAccount(bankCode, normalizedAccountNumber, {
-    countryCode: resolved.countryCode,
-    currency: resolved.currency,
+  if (!providerResolution.supported) {
+    console.warn('[Payout] Unsupported corridor for verify-bank-account', {
+      currency: resolved.currency,
+      countryCode: resolved.countryCode,
+      bankCode: params.bankCode,
+    });
+    throw new Error('UNSUPPORTED_CORRIDOR');
+  }
+
+  const normalizedAccountNumber = normalizeAccountNumber(params.accountNumber, resolved.countryCode);
+  const verificationCacheKey = `payout:verify:v1:${providerResolution.provider.name}:${providerResolution.corridor.currency}:${providerResolution.corridor.countryCode}:${params.bankCode}:${normalizedAccountNumber}`;
+  try {
+    const cached = await redis.get(verificationCacheKey);
+    if (cached) {
+      const parsed = JSON.parse(cached) as BankAccountVerificationResult;
+      if (parsed?.accountName) return parsed;
+    }
+  } catch {
+    // ignore cache read issues
+  }
+
+  console.info('[Payout] verify-bank-account request', {
+    currency: providerResolution.corridor.currency,
+    countryCode: providerResolution.corridor.countryCode,
+    bankCode: params.bankCode,
+    accountNumberSuffix: normalizedAccountNumber.slice(-4),
+    provider: providerResolution.provider.name,
   });
+
+  const verification = await providerResolution.provider.verifyBankAccount(providerResolution.corridor, {
+    bankCode: params.bankCode,
+    accountNumber: normalizedAccountNumber,
+  });
+
+  try {
+    await redis.set(verificationCacheKey, JSON.stringify(verification), 'EX', 5 * 60);
+  } catch {
+    // ignore cache write issues
+  }
+
+  return verification;
 }
 
 export async function withdrawToBank(
@@ -755,6 +883,7 @@ export async function withdrawToBank(
     senderCurrency?: string;
     currency?: string;
     countryCode?: string;
+    idempotencyKey?: string;
   }
 ) {
   const amount = new Decimal(params.amount);
@@ -772,6 +901,37 @@ export async function withdrawToBank(
     ? normalizeTransferCurrency(params.senderCurrency)
     : resolved.currency;
   const normalizedAccountNumber = normalizeAccountNumber(params.accountNumber, resolved.countryCode);
+  let providerResolution: PayoutProviderResolution;
+  try {
+    providerResolution = resolvePayoutProvider(resolved.currency, resolved.countryCode);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'UNSUPPORTED_CURRENCY') {
+      throw new Error('UNSUPPORTED_CORRIDOR');
+    }
+    throw error;
+  }
+  if (!providerResolution.supported) {
+    console.warn('[Payout] Unsupported corridor for payout initiation', {
+      currency: resolved.currency,
+      countryCode: resolved.countryCode,
+      userId,
+    });
+    throw new Error('UNSUPPORTED_CORRIDOR');
+  }
+
+  const verification = await verifyBankAccount({
+    bankCode: params.bankCode,
+    accountNumber: normalizedAccountNumber,
+    countryCode: resolved.countryCode,
+    currency: resolved.currency,
+  });
+
+  if (
+    params.accountName &&
+    normalizeAccountName(params.accountName) !== normalizeAccountName(verification.accountName)
+  ) {
+    throw new Error('ACCOUNT_NAME_MISMATCH');
+  }
 
   const wallet = await getWalletByCurrency(userId, sourceCurrency);
   if (!wallet || new Decimal(wallet.balance.toString()).lt(amount)) {
@@ -786,7 +946,40 @@ export async function withdrawToBank(
     .mul(exchangeRate)
     .toDecimalPlaces(CURRENCY_DECIMAL_PLACES[resolved.currency], Decimal.ROUND_DOWN);
 
-  const txRef = `AXP-WDR-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+  const idempotencyKey = params.idempotencyKey?.trim();
+  const txRef = idempotencyKey
+    ? `AXP-WDR-${crypto.createHash('sha256').update(`${userId}:${idempotencyKey}`).digest('hex').slice(0, 24).toUpperCase()}`
+    : `AXP-WDR-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+
+  if (idempotencyKey) {
+    const existing = await prisma.transaction.findUnique({ where: { reference: txRef } });
+    if (existing) {
+      console.warn('[Payout] Duplicate idempotency key collision', {
+        userId,
+        reference: txRef,
+        status: existing.status,
+      });
+      if (existing.userId !== userId) {
+        throw new Error('DUPLICATE_RESOURCE');
+      }
+      return {
+        status: existing.status === 'COMPLETED' ? 'SUCCESS' : existing.status === 'PROCESSING' ? 'PROCESSING' : 'FAILED',
+        reference: txRef,
+        idempotent: true,
+      };
+    }
+  }
+
+  console.info('[Payout] payout initiation', {
+    userId,
+    reference: txRef,
+    currency: resolved.currency,
+    countryCode: resolved.countryCode,
+    provider: providerResolution.provider.name,
+    bankCode: params.bankCode,
+    amount: payoutAmount.toString(),
+  });
+
   await prisma.wallet.update({
     where: { userId_currency: { userId, currency: sourceCurrency } },
     data: { balance: { decrement: amount.toNumber() } },
@@ -806,47 +999,51 @@ export async function withdrawToBank(
       reference: txRef,
       narration: params.narration || 'Wallet withdrawal',
       metadata: {
+        provider: providerResolution.provider.name,
         countryCode: resolved.countryCode,
         bankCode: params.bankCode,
         accountNumber: normalizedAccountNumber,
-        accountName: params.accountName,
+        accountName: verification.accountName,
+        providerReference: null,
+        idempotencyKey: idempotencyKey || null,
       },
     },
   });
 
   try {
-    if (process.env.NODE_ENV !== 'production') {
-      await prisma.transaction.update({
-        where: { id: transaction.id },
-        data: { status: 'COMPLETED' },
-      });
-      await prisma.notification.create({
-        data: {
-          userId,
-          type: 'WITHDRAWAL',
-          message: `Mock withdrawal of ${resolved.currency} ${amount.toFixed(CURRENCY_DECIMAL_PLACES[resolved.currency])} completed`,
-          metadata: { reference: txRef, mock: true },
-        },
-      });
-      return { status: 'SUCCESS', reference: txRef, mock: true };
-    }
-    const transfer = await sendMoney(userId, {
-      beneficiaryBankCode: params.bankCode,
-      beneficiaryAccountNumber: normalizedAccountNumber,
-      beneficiaryAccountName: params.accountName,
+    const transfer = await providerResolution.provider.transferToBank({
+      bankCode: params.bankCode,
+      accountNumber: normalizedAccountNumber,
+      accountName: verification.accountName,
       amount: payoutAmount.toNumber(),
       narration: params.narration,
       senderName: `${user.firstName} ${user.lastName}`,
-      senderCurrency: resolved.currency,
-      countryCode: resolved.countryCode,
+      currency: resolved.currency as PayoutCurrency,
+      countryCode: resolved.countryCode as PayoutCountryCode,
+      reference: txRef,
     });
 
     await prisma.transaction.update({
       where: { id: transaction.id },
-      data: { status: transfer.status === 'SUCCESS' ? 'COMPLETED' : 'FAILED' },
+      data: {
+        status: transfer.status === 'SUCCESS' ? 'COMPLETED' : transfer.status === 'PROCESSING' ? 'PROCESSING' : 'FAILED',
+        metadata: {
+          ...(transaction.metadata && typeof transaction.metadata === 'object' && !Array.isArray(transaction.metadata)
+            ? (transaction.metadata as Record<string, unknown>)
+            : {}),
+          provider: providerResolution.provider.name,
+          providerReference: transfer.providerReference || null,
+          providerResponse: transfer.raw || null,
+        },
+      },
     });
 
-    if (transfer.status !== 'SUCCESS') {
+    if (transfer.status === 'FAILED') {
+      console.error('[Payout] External provider payout failed', {
+        reference: txRef,
+        provider: providerResolution.provider.name,
+        userId,
+      });
       await prisma.wallet.update({
         where: { userId_currency: { userId, currency: sourceCurrency } },
         data: { balance: { increment: amount.toNumber() } },
@@ -862,6 +1059,10 @@ export async function withdrawToBank(
       return { status: 'FAILED', reference: txRef };
     }
 
+    if (transfer.status === 'PROCESSING') {
+      return { status: 'PROCESSING', reference: txRef };
+    }
+
     await prisma.notification.create({
       data: {
         userId,
@@ -871,8 +1072,19 @@ export async function withdrawToBank(
       },
     });
 
-    return { status: 'SUCCESS', reference: txRef };
+    return {
+      status: 'SUCCESS',
+      reference: txRef,
+      provider: providerResolution.provider.name,
+      providerReference: transfer.providerReference,
+    };
   } catch (error) {
+    console.error('[Payout] payout initiation error', {
+      reference: txRef,
+      provider: providerResolution.provider.name,
+      userId,
+      message: error instanceof Error ? error.message : 'unknown',
+    });
     await prisma.wallet.update({
       where: { userId_currency: { userId, currency: sourceCurrency } },
       data: { balance: { increment: amount.toNumber() } },
@@ -1003,6 +1215,12 @@ export async function transferToAxiosUser(
 ) {
   const amount = new Decimal(amountValue);
   if (amount.lte(0)) throw new Error('INVALID_AMOUNT');
+  console.info('[Transfer] Username transfer attempt', {
+    userId,
+    recipientIdentifier,
+    amount: amount.toString(),
+    senderCurrency: senderCurrency || null,
+  });
   await verifyPinToken(userId, pinToken);
   const sender = await assertTransferCompliance(userId);
   const normalizedRecipientIdentifier = recipientIdentifier.trim().toLowerCase();
