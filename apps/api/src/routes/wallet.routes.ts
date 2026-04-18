@@ -29,9 +29,12 @@ router.get('/payment-links', walletController.listPaymentLinks);
 router.delete('/payment-links/:id', walletController.deactivatePaymentLink);
 router.get('/transfers/banks', walletController.listBanks);
 router.post('/transfers/resolve', walletController.resolveBankAccount);
+router.post('/transfers/verify-bank-account', walletController.verifyBankAccount);
 router.post('/transfers/send', walletController.sendTransfer);
+router.post('/transfers/bank', walletController.sendTransfer);
 router.post('/transfers/send-card', walletController.sendTransferViaCard);
 router.post('/transfers/internal', walletController.transferToAxiosUser);
+router.post('/transfers/username', walletController.transferToAxiosUsername);
 router.post('/paycodes', walletController.generatePaycode);
 router.get('/paycodes', walletController.listPaycodes);
 
