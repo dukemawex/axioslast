@@ -1,17 +1,27 @@
 'use client';
 
 import { useState } from 'react';
-import { api } from '@/lib/api';
+import { useAuthStore } from '@/store/authStore';
+import {
+  initInterswitchFunding,
+  launchInlineCheckout,
+  loadInterswitchInlineScript,
+  verifyInterswitchFunding,
+} from '@/services/interswitchPaymentService';
+
+type FundingState = 'idle' | 'initializing' | 'checkout' | 'verifying' | 'success' | 'failed' | 'pending';
 
 export default function FundWalletPage() {
+  const user = useAuthStore((state) => state.user);
   const [amount, setAmount] = useState<string>('1000');
-  const [email, setEmail] = useState<string>('demo.user@example.com');
-  const [loading, setLoading] = useState(false);
+  const [email, setEmail] = useState<string>(user?.email || '');
+  const [state, setState] = useState<FundingState>('idle');
+  const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
   async function handleFundWallet() {
-    setLoading(true);
     setError('');
+    setMessage('');
 
     try {
       const amountValue = Number(amount);
@@ -24,19 +34,74 @@ export default function FundWalletPage() {
         return;
       }
 
-      const response = await api.funding.fundWallet({ amount: amountValue, email });
-      const paymentUrl = response.data?.paymentUrl as string | undefined;
-      if (!paymentUrl) {
-        setError('Payment URL was not returned by the server.');
+      if (!user?.id || !email.trim()) {
+        setError('Please sign in and provide a valid email.');
         return;
       }
 
-      window.location.href = paymentUrl;
+      const customerName = `${user.firstName || ''} ${user.lastName || ''}`.trim() || email.trim();
+
+      setState('initializing');
+      setMessage('Preparing secure checkout...');
+
+      const initResult = await initInterswitchFunding({
+        amount: amountValue,
+        email: email.trim(),
+        fullName: customerName,
+        userId: user.id,
+      });
+
+      await loadInterswitchInlineScript(initResult.mode);
+
+      setState('checkout');
+      setMessage('Checkout opened. Complete payment to continue verification.');
+
+      launchInlineCheckout({
+        merchant_code: initResult.merchantCode,
+        pay_item_id: initResult.payItemId,
+        pay_item_name: initResult.payItemName,
+        txn_ref: initResult.txnRef,
+        amount: initResult.amountMinor,
+        currency: initResult.currency,
+        cust_email: email.trim(),
+        cust_name: customerName,
+        site_redirect_url: initResult.redirectUrl,
+        mode: initResult.mode,
+        onComplete: async (checkoutResponse: unknown) => {
+          setState('verifying');
+          setMessage('Verifying payment...');
+
+          try {
+            const verifyResult = await verifyInterswitchFunding({
+              txnRef: initResult.txnRef,
+              expectedAmountMinor: initResult.amountMinor,
+              checkoutResponse,
+            });
+
+            if (verifyResult.status === 'success') {
+              setState('success');
+              setMessage('Payment approved and wallet credited successfully.');
+              return;
+            }
+
+            if (verifyResult.status === 'unverified' || verifyResult.status === 'pending') {
+              setState('pending');
+              setMessage('Payment is pending confirmation. Please retry shortly.');
+              return;
+            }
+
+            setState('failed');
+            setMessage(verifyResult.message || 'Payment failed.');
+          } catch (verifyError) {
+            setState('pending');
+            setMessage(verifyError instanceof Error ? verifyError.message : 'Verification could not be completed.');
+          }
+        },
+      });
     } catch (err: unknown) {
       const e = err as { response?: { data?: { message?: string } }; message?: string };
       setError(e?.response?.data?.message || e?.message || 'Failed to initialize funding.');
-    } finally {
-      setLoading(false);
+      setState('failed');
     }
   }
 
@@ -44,7 +109,7 @@ export default function FundWalletPage() {
     <main className="max-w-md mx-auto p-6 space-y-4">
       <h1 className="text-2xl font-semibold">Fund Wallet</h1>
       <p className="text-sm text-text-secondary">
-        Enter amount and email, then continue to Interswitch payment page.
+        Enter amount and email, launch inline checkout, then wait for backend verification before wallet credit.
       </p>
 
       <div className="space-y-1">
@@ -71,14 +136,19 @@ export default function FundWalletPage() {
       </div>
 
       {error && <p className="text-sm text-error">{error}</p>}
+      {message && <p className="text-sm text-text-secondary">{message}</p>}
 
       <button
         type="button"
         onClick={handleFundWallet}
-        disabled={loading}
+        disabled={state === 'initializing' || state === 'checkout' || state === 'verifying'}
         className="w-full rounded-btn bg-brand-amber text-white py-2.5 disabled:opacity-60"
       >
-        {loading ? 'Initializing Payment...' : 'Fund Wallet'}
+        {state === 'verifying'
+          ? 'Verifying Payment...'
+          : state === 'initializing' || state === 'checkout'
+            ? 'Processing...'
+            : 'Fund Wallet'}
       </button>
     </main>
   );

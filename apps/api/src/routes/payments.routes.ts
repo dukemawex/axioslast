@@ -13,7 +13,7 @@ const paymentLimiter = rateLimit({
 
 router.use(paymentLimiter);
 router.use(requireAuth);
-router.post('/initiate', paymentController.initiatePayment);
-router.post('/verify/:transactionRef', paymentController.verifyPayment);
+router.post('/interswitch/init', paymentController.initiateInterswitchPayment);
+router.post('/interswitch/verify', paymentController.verifyInterswitchPayment);
 
 export default router;

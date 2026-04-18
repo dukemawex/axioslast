@@ -49,6 +49,7 @@ model User {
   recurringDeposits          RecurringDeposit[]
   paymentLinks               PaymentLink[]
   paycodes                   Paycode[]
+  interswitchPayments        InterswitchPayment[]
 }
 
 model VerificationCode {
@@ -94,6 +95,32 @@ model Transaction {
 
   @@index([userId, status])
   @@index([reference])
+}
+
+model InterswitchPayment {
+  id                          String                   @id @default(cuid())
+  userId                      String
+  email                       String
+  txnRef                      String                   @unique
+  provider                    String                   @default("interswitch")
+  amountMajor                 Decimal                  @db.Decimal(18, 2)
+  amountMinor                 BigInt
+  currency                    String
+  status                      InterswitchFundingStatus @default(PENDING)
+  providerResponseCode        String?
+  providerResponseDescription String?
+  merchantReference           String?
+  paymentReference            String?
+  retrievalReferenceNumber    String?
+  rawInitPayload              Json?
+  rawVerifyPayload            Json?
+  processedAt                 DateTime?
+  createdAt                   DateTime                 @default(now())
+  updatedAt                   DateTime                 @updatedAt
+  user                        User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+  @@index([txnRef])
 }
 
 model Session {
@@ -164,6 +191,13 @@ enum TransactionStatus {
   REFUNDED
   FAILED
   REVERSED
+}
+
+enum InterswitchFundingStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  UNVERIFIED
 }
 
 enum NotificationType {
