@@ -11,6 +11,7 @@ import {
   launchHostedInterswitchCheckout,
   verifyInterswitchFunding,
 } from '@/services/interswitchPaymentService';
+import { inferCheckoutCancelled } from '@/services/interswitchCheckoutUtils';
 
 type PaymentState = 'idle' | 'initializing' | 'checkout' | 'verifying' | 'success' | 'failed' | 'unverified';
 
@@ -60,6 +61,14 @@ export default function FundWalletPage() {
         customerName,
         onFallback: (reason) => setMessage(reason),
         onComplete: async (checkoutResponse: unknown) => {
+          console.info('[Interswitch][Frontend] verify trigger from checkout callback', {
+            txnRef: initResult.txnRef,
+          });
+          if (inferCheckoutCancelled(checkoutResponse)) {
+            setState('failed');
+            setMessage('Payment was cancelled. Your wallet was not credited.');
+            return;
+          }
           setState('verifying');
           setMessage('Verifying payment...');
 
@@ -70,7 +79,7 @@ export default function FundWalletPage() {
               checkoutResponse,
             });
 
-            if (verifyResult.status === 'success') {
+            if (verifyResult.success === true && verifyResult.status === 'success') {
               setState('success');
               setMessage('Wallet funded successfully.');
               return;

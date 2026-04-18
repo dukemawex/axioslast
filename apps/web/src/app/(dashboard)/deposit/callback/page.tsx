@@ -10,17 +10,17 @@ import { Card } from '@/components/ui/Card';
 type DepositStatus = 'PAID' | 'PENDING' | 'FAILED';
 
 interface VerifyResponse {
-  data?: {
-    status?: 'success' | 'failed' | 'unverified' | 'pending';
-    amountMajor?: number;
-    currency?: string;
-  };
+  success?: boolean;
+  status?: 'success' | 'failed' | 'unverified' | 'pending' | 'cancelled';
+  amountMajor?: number;
+  currency?: string;
 }
 
 function CallbackContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const txnRef = searchParams.get('txnref') || '';
+  const redirectRef = searchParams.get('ref') || '';
 
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState<DepositStatus>('PENDING');
@@ -37,20 +37,29 @@ function CallbackContent() {
       return;
     }
 
+    console.info('[Interswitch][Frontend] redirect return params received', {
+      txnref: txnRef,
+      ref: redirectRef,
+    });
+    console.info('[Interswitch][Frontend] verify trigger from redirect return', {
+      txnRef,
+    });
+
     setLoading(true);
     setError('');
     try {
       const response = await api.payments.verifyInterswitch({ txnRef });
       const data = response.data as VerifyResponse;
+      const wasSuccess = data?.success === true;
       const mappedStatus =
-        data?.data?.status === 'success'
+        wasSuccess && data?.status === 'success'
           ? 'PAID'
-          : data?.data?.status === 'pending' || data?.data?.status === 'unverified'
+          : data?.status === 'pending' || data?.status === 'unverified'
             ? 'PENDING'
             : 'FAILED';
       setStatus(mappedStatus as DepositStatus);
-      setAmount((data?.data?.amountMajor ?? 0).toFixed(2));
-      setCurrency(data?.data?.currency || 'NGN');
+      setAmount((data?.amountMajor ?? 0).toFixed(2));
+      setCurrency(data?.currency || 'NGN');
       return data;
     } catch (err: unknown) {
       const e = err as { response?: { data?: { message?: string } }; message?: string };
@@ -59,7 +68,7 @@ function CallbackContent() {
     } finally {
       setLoading(false);
     }
-  }, [txnRef]);
+  }, [redirectRef, txnRef]);
 
   useEffect(() => {
     verifyTransaction();

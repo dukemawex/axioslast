@@ -16,7 +16,9 @@ interface VerifyDetails {
 export default function FundCallbackPage() {
   const params = useSearchParams();
   const router = useRouter();
-  const reference = params.get('txnref') || params.get('ref');
+  const txnRefParam = params.get('txnref');
+  const refParam = params.get('ref');
+  const reference = txnRefParam || refParam;
   const [status, setStatus] = useState<VerifyStatus>('verifying');
   const [details, setDetails] = useState<VerifyDetails | null>(null);
 
@@ -26,10 +28,17 @@ export default function FundCallbackPage() {
       return;
     }
 
+    console.info('[Interswitch][Frontend] redirect return params received', {
+      txnref: txnRefParam,
+      ref: refParam,
+    });
+    console.info('[Interswitch][Frontend] verify trigger from redirect return', {
+      txnRef: reference,
+    });
     verifyInterswitchFunding({ txnRef: reference })
       .then((data) => {
         setDetails({ amountMajor: data.amountMajor, currency: data.currency });
-        if (data.status === 'success') {
+        if (data.success === true && data.status === 'success') {
           setStatus('success');
           return;
         }
@@ -49,7 +58,7 @@ export default function FundCallbackPage() {
       .catch(() => {
         setStatus('failed');
       });
-  }, [reference]);
+  }, [reference, refParam, txnRefParam]);
 
   return (
     <div className="max-w-md mx-auto mt-16 px-4">

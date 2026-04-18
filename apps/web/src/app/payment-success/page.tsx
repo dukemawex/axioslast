@@ -15,6 +15,8 @@ function PaymentSuccessContent() {
     () => searchParams.get('txnref') || searchParams.get('ref') || '',
     [searchParams]
   );
+  const redirectTxnRef = useMemo(() => searchParams.get('txnref') || '', [searchParams]);
+  const redirectRef = useMemo(() => searchParams.get('ref') || '', [searchParams]);
 
   useEffect(() => {
     let active = true;
@@ -27,10 +29,17 @@ function PaymentSuccessContent() {
       }
 
       try {
+        console.info('[Interswitch][Frontend] redirect return params received', {
+          txnref: redirectTxnRef,
+          ref: redirectRef,
+        });
+        console.info('[Interswitch][Frontend] verify trigger from redirect return', {
+          txnRef,
+        });
         const result = await verifyInterswitchFunding({ txnRef });
         if (!active) return;
 
-        if (result.status === 'success') {
+        if (result.success === true && result.status === 'success') {
           setState('success');
           setMessage('Payment verified and wallet credited successfully.');
           return;
@@ -63,7 +72,7 @@ function PaymentSuccessContent() {
     return () => {
       active = false;
     };
-  }, [txnRef]);
+  }, [redirectRef, redirectTxnRef, txnRef]);
 
   return (
     <main className="max-w-md mx-auto p-6 space-y-4">
