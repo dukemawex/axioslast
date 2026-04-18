@@ -62,6 +62,15 @@ function normalizeBaseUrl(url: string): string {
   return url.replace(/\/+$/, '');
 }
 
+function normalizePath(path: string): string {
+  if (!path.trim()) return '/';
+  return path.startsWith('/') ? path : `/${path}`;
+}
+
+function withPath(baseUrl: string, path: string): string {
+  return `${normalizeBaseUrl(baseUrl)}${normalizePath(path)}`;
+}
+
 function isInterswitchHost(url: string): boolean {
   try {
     const host = new URL(url).hostname.toLowerCase();
@@ -450,20 +459,66 @@ export async function getBankList(params?: {
   currency?: string;
 }): Promise<Array<{ code: string; name: string }>> {
   const token = await getAccessToken();
-  const response = await axios.get(`${env.INTERSWITCH_BASE_URL}/api/v1/banks`, {
-    headers: { Authorization: `Bearer ${token}` },
-    params:
-      params?.countryCode || params?.currency
-        ? {
-            countryCode: params?.countryCode,
-            currencyCode: params?.currency ? TRANSFER_CURRENCY_CODE[params.currency] ?? params.currency : undefined,
-          }
-        : undefined,
-  });
-  const banks = (response.data as { data?: Array<{ code?: string; name?: string }> }).data || [];
-  return banks
-    .filter((bank) => bank.code && bank.name)
-    .map((bank) => ({ code: String(bank.code), name: String(bank.name) }));
+  const requestParams =
+    params?.countryCode || params?.currency
+      ? {
+          countryCode: params?.countryCode,
+          currencyCode: params?.currency ? TRANSFER_CURRENCY_CODE[params.currency] ?? params.currency : undefined,
+        }
+      : undefined;
+
+  const bankEndpointCandidates = [
+    withPath(env.INTERSWITCH_TRANSFER_BASE_URL, env.INTERSWITCH_TRANSFER_INSTITUTIONS_PATH),
+    withPath(env.INTERSWITCH_TRANSFER_BASE_URL, '/api/v1/banks'),
+    withPath(env.INTERSWITCH_TRANSFER_BASE_URL, '/api/v1/transfers/receiving-institutions'),
+    withPath(env.INTERSWITCH_TRANSFER_BASE_URL, '/api/v1/receiving-institutions'),
+  ];
+
+  let lastError: unknown = null;
+  for (const endpoint of Array.from(new Set(bankEndpointCandidates))) {
+    try {
+      const response = await axios.get(endpoint, {
+        headers: { Authorization: `Bearer ${token}` },
+        params: requestParams,
+      });
+
+      const payload = response.data as {
+        data?: Array<{ code?: string; name?: string; bankCode?: string; bankName?: string }>;
+        banks?: Array<{ code?: string; name?: string; bankCode?: string; bankName?: string }>;
+        institutions?: Array<{ code?: string; name?: string; bankCode?: string; bankName?: string }>;
+      };
+      const institutions = payload.data || payload.banks || payload.institutions || [];
+      const normalized = institutions
+        .map((bank) => ({
+          code: String(bank.code || bank.bankCode || '').trim(),
+          name: String(bank.name || bank.bankName || '').trim(),
+        }))
+        .filter((bank) => bank.code && bank.name);
+
+      if (normalized.length > 0) {
+        return normalized;
+      }
+    } catch (error) {
+      lastError = error;
+      if (axios.isAxiosError(error)) {
+        if (error.response?.status === 404) {
+          continue;
+        }
+        throw error;
+      }
+      throw error;
+    }
+  }
+
+  if (axios.isAxiosError(lastError) && lastError.response?.status === 404) {
+    throw new Error('INSTITUTION_LIST_UNAVAILABLE');
+  }
+
+  if (lastError) {
+    throw lastError;
+  }
+
+  throw new Error('INSTITUTION_LIST_UNAVAILABLE');
 }
 
 export async function resolveAccount(
@@ -475,8 +530,9 @@ export async function resolveAccount(
   }
 ): Promise<{ accountName: string }> {
   const token = await getAccessToken();
+  const endpoint = withPath(env.INTERSWITCH_TRANSFER_BASE_URL, env.INTERSWITCH_TRANSFER_NAME_ENQUIRY_PATH);
   const response = await axios.post(
-    `${env.INTERSWITCH_BASE_URL}/api/v1/transfers/resolve`,
+    endpoint,
     {
       bankCode,
       accountNumber,
@@ -490,15 +546,28 @@ export async function resolveAccount(
       },
     }
   );
-  const accountName = String(
-    (response.data as { accountName?: string; data?: { accountName?: string } }).accountName ||
-      (response.data as { data?: { accountName?: string } }).data?.accountName ||
-      ''
-  );
+  const responseData = response.data as {
+    accountName?: string;
+    bankName?: string;
+    institutionName?: string;
+    canCredit?: boolean;
+    data?: {
+      accountName?: string;
+      bankName?: string;
+      institutionName?: string;
+      canCredit?: boolean;
+    };
+  };
+  const accountName = String(responseData.accountName || responseData.data?.accountName || '');
   if (!accountName) {
     throw new Error('PAYMENT_INIT_FAILED');
   }
-  return { accountName };
+  const bankName = String(responseData.bankName || responseData.institutionName || responseData.data?.bankName || responseData.data?.institutionName || '').trim() || undefined;
+  return {
+    accountName,
+    bankName,
+    canCredit: responseData.canCredit ?? responseData.data?.canCredit ?? true,
+  };
 }
 
 export interface SendMoneyParams {
@@ -515,11 +584,12 @@ export interface SendMoneyParams {
 export async function sendMoney(
   _userId: string,
   params: SendMoneyParams
-): Promise<{ status: 'SUCCESS' | 'FAILED'; reference: string }> {
+): Promise<{ status: 'SUCCESS' | 'FAILED' | 'PROCESSING'; reference: string }> {
   const token = await getAccessToken();
   const reference = nanoid(20);
+  const endpoint = withPath(env.INTERSWITCH_TRANSFER_BASE_URL, env.INTERSWITCH_TRANSFER_SINGLE_TRANSFER_PATH);
   const response = await axios.post(
-    `${env.INTERSWITCH_BASE_URL}/api/v1/transfers`,
+    endpoint,
     {
       beneficiaryBankCode: params.beneficiaryBankCode,
       beneficiaryAccountNumber: params.beneficiaryAccountNumber,
@@ -541,8 +611,20 @@ export async function sendMoney(
     }
   );
   const status = String((response.data as { status?: string }).status || '').toUpperCase();
+  if (status === 'SUCCESS' || status === 'COMPLETED') {
+    return {
+      status: 'SUCCESS',
+      reference,
+    };
+  }
+  if (status === 'PENDING' || status === 'PROCESSING' || status === 'IN_PROGRESS') {
+    return {
+      status: 'PROCESSING',
+      reference,
+    };
+  }
   return {
-    status: status === 'SUCCESS' ? 'SUCCESS' : 'FAILED',
+    status: 'FAILED',
     reference,
   };
 }

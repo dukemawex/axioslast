@@ -20,6 +20,10 @@ const envSchema = z.object({
   INTERSWITCH_BASE_URL: z.string().url().optional(),
   INTERSWITCH_PAYMENT_URL: z.string().url().default('https://webpay.interswitchng.com'),
   INTERSWITCH_PASSPORT_URL: z.string().url().default('https://example.invalid'),
+  INTERSWITCH_TRANSFER_BASE_URL: z.string().url().optional(),
+  INTERSWITCH_TRANSFER_INSTITUTIONS_PATH: z.string().default('/api/v1/banks'),
+  INTERSWITCH_TRANSFER_NAME_ENQUIRY_PATH: z.string().default('/api/v1/transfers/resolve'),
+  INTERSWITCH_TRANSFER_SINGLE_TRANSFER_PATH: z.string().default('/api/v1/transfers'),
   INTERSWITCH_NAME_ENQUIRY_BASE_URL: z
     .string()
     .url()
@@ -36,6 +40,7 @@ const envSchema = z.object({
   INTERSWITCH_MERCHANT_CODE: z.string().min(1).default('placeholder-merchant-code'),
   INTERSWITCH_PAY_ITEM_ID: z.string().min(1).default('placeholder-pay-item-id'),
   INTERSWITCH_PAY_ITEM_NAME: z.string().min(1).default('Wallet Funding'),
+  INTERSWITCH_ENTITY_ID: z.string().min(1).optional(),
   INTERSWITCH_MODE: z.enum(['TEST', 'LIVE']).default('TEST'),
   INTERSWITCH_CURRENCY: z.string().default('566'),
   NEXT_PUBLIC_INTERSWITCH_MERCHANT_CODE: z.string().min(1).default('placeholder-merchant-code'),
@@ -103,6 +108,10 @@ const defaultedKeys = [
   'INTERSWITCH_BASE_URL',
   'INTERSWITCH_PAYMENT_URL',
   'INTERSWITCH_PASSPORT_URL',
+  'INTERSWITCH_TRANSFER_BASE_URL',
+  'INTERSWITCH_TRANSFER_INSTITUTIONS_PATH',
+  'INTERSWITCH_TRANSFER_NAME_ENQUIRY_PATH',
+  'INTERSWITCH_TRANSFER_SINGLE_TRANSFER_PATH',
   'INTERSWITCH_NAME_ENQUIRY_BASE_URL',
   'INTERSWITCH_FUNDS_TRANSFER_URL',
   'INTERSWITCH_TERMINAL_ID',
@@ -113,6 +122,7 @@ const defaultedKeys = [
   'INTERSWITCH_MERCHANT_CODE',
   'INTERSWITCH_PAY_ITEM_ID',
   'INTERSWITCH_PAY_ITEM_NAME',
+  'INTERSWITCH_ENTITY_ID',
   'INTERSWITCH_MODE',
   'INTERSWITCH_CURRENCY',
   'NEXT_PUBLIC_INTERSWITCH_MERCHANT_CODE',
@@ -146,6 +156,8 @@ const normalizedEnv = {
   // BASE_URL is kept for requested .env compatibility, while INTERSWITCH_BASE_URL
   // is the canonical key consumed by services in this codebase.
   INTERSWITCH_BASE_URL: result.data.INTERSWITCH_BASE_URL || result.data.BASE_URL,
+  INTERSWITCH_TRANSFER_BASE_URL:
+    result.data.INTERSWITCH_TRANSFER_BASE_URL || result.data.INTERSWITCH_BASE_URL || result.data.BASE_URL,
   CLIENT_URL: result.data.CLIENT_URL || result.data.FRONTEND_URL || 'https://axioslast-web.vercel.app',
 };
 

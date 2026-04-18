@@ -38,6 +38,8 @@ export const interswitchPayoutProvider: PayoutProvider = {
       accountName: verification.accountName,
       accountNumber: payload.accountNumber,
       bankCode: payload.bankCode,
+      bankName: verification.bankName,
+      canCredit: verification.canCredit,
       currency: corridor.currency,
       countryCode: corridor.countryCode,
     };
@@ -57,7 +59,7 @@ export const interswitchPayoutProvider: PayoutProvider = {
     });
 
     return {
-      status: transfer.status === 'SUCCESS' ? 'SUCCESS' : 'FAILED',
+      status: transfer.status,
       reference: input.reference,
       providerReference: transfer.reference,
       raw: transfer,

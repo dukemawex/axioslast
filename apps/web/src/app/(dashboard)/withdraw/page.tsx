@@ -8,6 +8,7 @@ import { api } from '@/lib/api';
 import { PINVerifyModal } from '@/components/PINVerifyModal';
 import { PILOT_COUNTRIES } from '@/lib/countries';
 import { useAuthStore } from '@/store/authStore';
+import { useDebounce } from '@/hooks/useDebounce';
 
 interface Bank {
   code: string;
@@ -49,6 +50,7 @@ export default function WithdrawPage() {
   const [destinationCountryCode, setDestinationCountryCode] = useState('NG');
   const [narration, setNarration] = useState('');
   const [recipientUsername, setRecipientUsername] = useState('');
+  const [bankSearch, setBankSearch] = useState('');
   const [mode, setMode] = useState<'bank' | 'axios'>('bank');
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
@@ -59,14 +61,19 @@ export default function WithdrawPage() {
   const selectedDestinationCountry = useMemo(() => {
     return PILOT_COUNTRIES.find((country) => country.code === destinationCountryCode) ?? PILOT_COUNTRIES[0];
   }, [destinationCountryCode]);
+  const debouncedBankSearch = useDebounce(bankSearch, 250);
   const destinationCurrency = selectedDestinationCountry.currency;
   const minAccountLength = ACCOUNT_NUMBER_MIN_BY_COUNTRY[selectedDestinationCountry.code] ?? 10;
 
   const { data: banksResponse, isLoading: banksLoading } = useQuery({
-    queryKey: ['banks', sourceCurrency, destinationCountryCode],
+    queryKey: ['banks', sourceCurrency, destinationCountryCode, debouncedBankSearch],
     queryFn: () =>
       api.wallets
-        .getBanks({ currency: destinationCurrency, countryCode: destinationCountryCode })
+        .getBanks({
+          currency: destinationCurrency,
+          countryCode: destinationCountryCode,
+          search: debouncedBankSearch || undefined,
+        })
         .then((r) => r.data as BanksResponse),
     enabled: Boolean(destinationCountryCode),
   });
@@ -102,6 +109,7 @@ export default function WithdrawPage() {
     if (preferredCountry && destinationCountryCode !== preferredCountry) {
       setDestinationCountryCode(preferredCountry);
       setBankCode('');
+      setBankSearch('');
       setAccountNumber('');
       setAccountName('');
     }
@@ -110,6 +118,9 @@ export default function WithdrawPage() {
   const selectedBalance = useMemo(() => {
     const wallet = (wallets || []).find((w) => w.currency === sourceCurrency);
     return wallet ? Number(wallet.balance) : 0;
+  }, [wallets, sourceCurrency]);
+  const selectedWallet = useMemo(() => {
+    return (wallets || []).find((w) => w.currency === sourceCurrency) || null;
   }, [wallets, sourceCurrency]);
 
   useEffect(() => {
@@ -139,11 +150,14 @@ export default function WithdrawPage() {
               bankCode,
               accountNumber,
               accountName,
+              verifiedAccountName: accountName,
               amount: Number(amount),
               narration: narration || undefined,
               senderCurrency: sourceCurrency,
+              sourceWalletId: selectedWallet?.id,
               currency: destinationCurrency,
               countryCode: destinationCountryCode,
+              institutionCode: bankCode,
             },
             pinToken
           )
@@ -160,10 +174,12 @@ export default function WithdrawPage() {
     request
       .then((r) =>
         setMessage(
-          r.data?.status === 'SUCCESS'
+          r.data?.status === 'success' || r.data?.status === 'SUCCESS'
             ? mode === 'bank'
               ? `Withdrawal successful (${sourceCurrency} -> ${destinationCurrency})`
               : `Transfer successful (${sourceCurrency})`
+            : r.data?.status === 'pending'
+              ? 'Withdrawal is processing'
             : mode === 'bank'
               ? 'Withdrawal failed'
               : 'Transfer failed'
@@ -191,6 +207,7 @@ export default function WithdrawPage() {
     sourceCurrency,
     destinationCurrency,
     destinationCountryCode,
+    selectedWallet?.id,
   ]);
 
   function requestWithdraw() {
@@ -262,6 +279,12 @@ export default function WithdrawPage() {
 
             <div className="space-y-1">
               <label className="text-sm font-medium text-text-primary">Bank</label>
+              <input
+                value={bankSearch}
+                onChange={(e) => setBankSearch(e.target.value)}
+                className="mb-2 w-full px-3 py-2 rounded-btn border border-border text-text-primary bg-surface focus:outline-none focus:ring-2 focus:ring-brand-amber"
+                placeholder="Search institution by name or code"
+              />
               <select
                 value={bankCode}
                 onChange={(e) => setBankCode(e.target.value)}
@@ -275,6 +298,9 @@ export default function WithdrawPage() {
                 ))}
               </select>
               {banksLoading && <p className="text-xs text-text-muted">Loading banks…</p>}
+              {!banksLoading && !corridorUnsupported && banks.length === 0 && (
+                <p className="text-xs text-text-muted">No institutions found for this wallet corridor.</p>
+              )}
               {corridorUnsupported && (
                 <p className="text-xs text-amber-700">
                   {banksResponse?.message || `Bank payouts are not yet configured for ${sourceCurrency}.`}

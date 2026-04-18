@@ -29,6 +29,7 @@ const ERROR_MAP: Record<string, { status: number; message: string }> = {
   RATE_LIMIT: { status: 429, message: 'Too many requests. Please try again shortly.' },
   INVALID_ACCOUNT_NUMBER: { status: 400, message: 'Invalid account number' },
   ACCOUNT_NAME_MISMATCH: { status: 400, message: 'Account verification name does not match the supplied beneficiary name' },
+  ACCOUNT_NOT_CREDITABLE: { status: 400, message: 'The selected account cannot receive funds for this corridor' },
   SAME_CURRENCY: { status: 400, message: 'Cannot swap between the same currency' },
   UNSUPPORTED_PAIR: { status: 400, message: 'This currency pair is not supported' },
   UNSUPPORTED_CORRIDOR: { status: 400, message: 'This payout corridor is not configured yet' },

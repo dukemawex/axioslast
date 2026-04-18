@@ -2,6 +2,7 @@ import { resolveGhsProvider } from './ghs';
 import { resolveKesProvider } from './kes';
 import { resolveNgnProvider } from './ngn';
 import { resolveUgxProvider } from './ugx';
+import { resolveZarProvider } from './zar';
 import type {
   PayoutCorridor,
   PayoutCountryCode,
@@ -14,9 +15,10 @@ const CURRENCY_TO_COUNTRY: Record<PayoutCurrency, PayoutCountryCode> = {
   UGX: 'UG',
   KES: 'KE',
   GHS: 'GH',
+  ZAR: 'SA',
 };
 
-export function resolvePayoutCorridor(currency: string, countryCode: string): PayoutCorridor {
+export function resolveTransferCorridor(currency: string, countryCode: string): PayoutCorridor {
   const normalizedCurrency = currency.trim().toUpperCase() as PayoutCurrency;
   const normalizedCountryCode = countryCode.trim().toUpperCase() as PayoutCountryCode;
 
@@ -35,8 +37,8 @@ export function resolvePayoutCorridor(currency: string, countryCode: string): Pa
   };
 }
 
-export function resolvePayoutProvider(currency: string, countryCode: string): PayoutProviderResolution {
-  const corridor = resolvePayoutCorridor(currency, countryCode);
+export function resolveInstitutionProvider(currency: string, countryCode: string): PayoutProviderResolution {
+  const corridor = resolveTransferCorridor(currency, countryCode);
   let provider = null;
   switch (corridor.currency) {
     case 'NGN':
@@ -50,6 +52,9 @@ export function resolvePayoutProvider(currency: string, countryCode: string): Pa
       break;
     case 'GHS':
       provider = resolveGhsProvider();
+      break;
+    case 'ZAR':
+      provider = resolveZarProvider();
       break;
     default:
       provider = null;
@@ -69,3 +74,6 @@ export function resolvePayoutProvider(currency: string, countryCode: string): Pa
     provider,
   };
 }
+
+export const resolvePayoutCorridor = resolveTransferCorridor;
+export const resolvePayoutProvider = resolveInstitutionProvider;
