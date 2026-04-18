@@ -23,10 +23,10 @@ export interface InterswitchVerifyResponse {
   amountMajor: number;
   currency: string;
   wasAlreadyProcessed: boolean;
-  providerResponseCode?: string | null;
-  providerResponseMessage?: string | null;
-  paymentReference?: string;
-  retrievalReferenceNumber?: string;
+  providerResponseCode: string | null;
+  providerResponseMessage: string | null;
+  paymentReference: string | null;
+  retrievalReferenceNumber: string | null;
 }
 
 export interface WebpayCheckoutRequest {
@@ -79,6 +79,16 @@ function createTimeout(ms: number, message: string): Promise<never> {
   });
 }
 
+function isInterswitchVerifyResponse(payload: unknown): payload is InterswitchVerifyResponse {
+  if (!payload || typeof payload !== 'object') return false;
+  const record = payload as Record<string, unknown>;
+  return (
+    typeof record.success === 'boolean' &&
+    typeof record.status === 'string' &&
+    typeof record.txnRef === 'string'
+  );
+}
+
 function canOpenPopupWindow(): boolean {
   console.info('[Interswitch][Frontend] popup attempt started');
   const popup = window.open('', '_blank', 'width=1,height=1,left=0,top=0');
@@ -114,12 +124,11 @@ export async function verifyInterswitchFunding(payload: {
   checkoutResponse?: unknown;
 }): Promise<InterswitchVerifyResponse> {
   const response = await api.payments.verifyInterswitch(payload);
-  const body = response.data as
-    | InterswitchVerifyResponse
-    | {
-        data?: InterswitchVerifyResponse;
-      };
-  return ('success' in body ? body : body.data) as InterswitchVerifyResponse;
+  const body = response.data;
+  if (!isInterswitchVerifyResponse(body)) {
+    throw new Error('Unexpected Interswitch verify response format.');
+  }
+  return body;
 }
 
 export async function loadInterswitchInlineScript(mode: 'TEST' | 'LIVE', timeoutMs = DEFAULT_SCRIPT_TIMEOUT_MS): Promise<void> {

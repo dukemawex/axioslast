@@ -6,15 +6,10 @@ import { CircleCheckBig, CircleX, Loader2 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
+import { isVerifiedFundingSuccess } from '@/services/interswitchCheckoutUtils';
+import type { InterswitchVerifyResponse } from '@/services/interswitchPaymentService';
 
 type DepositStatus = 'PAID' | 'PENDING' | 'FAILED';
-
-interface VerifyResponse {
-  success?: boolean;
-  status?: 'success' | 'failed' | 'unverified' | 'pending' | 'cancelled';
-  amountMajor?: number;
-  currency?: string;
-}
 
 function CallbackContent() {
   const router = useRouter();
@@ -49,17 +44,16 @@ function CallbackContent() {
     setError('');
     try {
       const response = await api.payments.verifyInterswitch({ txnRef });
-      const data = response.data as VerifyResponse;
-      const wasSuccess = data?.success === true;
+      const data = response.data as InterswitchVerifyResponse;
       const mappedStatus =
-        wasSuccess && data?.status === 'success'
+        isVerifiedFundingSuccess(data)
           ? 'PAID'
-          : data?.status === 'pending' || data?.status === 'unverified'
+          : data.status === 'pending' || data.status === 'unverified'
             ? 'PENDING'
             : 'FAILED';
       setStatus(mappedStatus as DepositStatus);
-      setAmount((data?.amountMajor ?? 0).toFixed(2));
-      setCurrency(data?.currency || 'NGN');
+      setAmount((data.amountMajor ?? 0).toFixed(2));
+      setCurrency(data.currency || 'NGN');
       return data;
     } catch (err: unknown) {
       const e = err as { response?: { data?: { message?: string } }; message?: string };

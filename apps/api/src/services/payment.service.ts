@@ -81,6 +81,8 @@ export interface VerifyPaymentResult {
 }
 
 const VERIFY_PATH = '/collections/api/v1/gettransaction.json';
+// Official Interswitch code for transactions awaiting final provider confirmation.
+const INTERSWITCH_PENDING_RESPONSE_CODE = '09';
 
 const INTEGRATION_MODE = env.INTERSWITCH_MODE;
 
@@ -214,6 +216,10 @@ async function requeryPayment(txnRef: string, amountMinor: number): Promise<Requ
   return response.data;
 }
 
+/**
+ * Builds a non-secret diagnostic URL for verify logs so operators can replay
+ * the exact requery path/params when troubleshooting provider responses.
+ */
 function buildRequeryUrl(txnRef: string, amountMinor: number): string {
   const url = new URL(`${VERIFY_BASE_URL}${VERIFY_PATH}`);
   url.searchParams.set('merchantcode', env.INTERSWITCH_MERCHANT_CODE);
@@ -475,8 +481,13 @@ export class PaymentService {
       normalized.merchantReference === payment.txnRef;
 
     if (!isVerifiedSuccess) {
+      // Interswitch code 09 indicates the transaction is accepted but awaiting final provider confirmation.
       const failureStatus: InterswitchFundingStatus =
-        normalized.responseCode === '09' ? 'PENDING' : normalized.responseCode ? 'FAILED' : 'UNVERIFIED';
+        normalized.responseCode === INTERSWITCH_PENDING_RESPONSE_CODE
+          ? 'PENDING'
+          : normalized.responseCode
+            ? 'FAILED'
+            : 'UNVERIFIED';
       const failureMessage =
         failureStatus === 'PENDING'
           ? normalized.responseDescription || 'Payment is pending confirmation'

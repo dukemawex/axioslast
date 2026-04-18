@@ -10,7 +10,7 @@ import {
   launchHostedInterswitchCheckout,
   verifyInterswitchFunding,
 } from '@/services/interswitchPaymentService';
-import { inferCheckoutCancelled } from '@/services/interswitchCheckoutUtils';
+import { inferCheckoutCancelled, isVerifiedFundingSuccess } from '@/services/interswitchCheckoutUtils';
 
 type PaymentUiState = 'idle' | 'initializing' | 'checkout' | 'verifying' | 'success' | 'failed' | 'unverified' | 'cancelled';
 
@@ -116,7 +116,7 @@ export function DepositView() {
               checkoutResponse,
             });
 
-            if (verifyResult.success === true && verifyResult.status === 'success') {
+            if (isVerifiedFundingSuccess(verifyResult)) {
               setUiState('success');
               setStatusMessage('Payment approved and wallet credited successfully.');
               await refreshWallets();

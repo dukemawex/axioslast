@@ -7,7 +7,7 @@ import {
   launchHostedInterswitchCheckout,
   verifyInterswitchFunding,
 } from '@/services/interswitchPaymentService';
-import { inferCheckoutCancelled } from '@/services/interswitchCheckoutUtils';
+import { inferCheckoutCancelled, isVerifiedFundingSuccess } from '@/services/interswitchCheckoutUtils';
 
 type FundingState = 'idle' | 'initializing' | 'checkout' | 'verifying' | 'success' | 'failed' | 'pending';
 
@@ -77,7 +77,7 @@ export default function FundWalletPage() {
               checkoutResponse,
             });
 
-            if (verifyResult.success === true && verifyResult.status === 'success') {
+            if (isVerifiedFundingSuccess(verifyResult)) {
               setState('success');
               setMessage('Payment approved and wallet credited successfully.');
               return;

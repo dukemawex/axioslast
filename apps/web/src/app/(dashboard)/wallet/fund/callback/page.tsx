@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { verifyInterswitchFunding } from '@/services/interswitchPaymentService';
+import { isVerifiedFundingSuccess } from '@/services/interswitchCheckoutUtils';
 
 type VerifyStatus = 'verifying' | 'success' | 'failed' | 'pending';
 
@@ -38,7 +39,7 @@ export default function FundCallbackPage() {
     verifyInterswitchFunding({ txnRef: reference })
       .then((data) => {
         setDetails({ amountMajor: data.amountMajor, currency: data.currency });
-        if (data.success === true && data.status === 'success') {
+        if (isVerifiedFundingSuccess(data)) {
           setStatus('success');
           return;
         }
