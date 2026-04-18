@@ -8,8 +8,7 @@ import { Input } from '@/components/ui/Input';
 import { PILOT_COUNTRIES } from '@/lib/countries';
 import {
   initInterswitchFunding,
-  launchInlineCheckout,
-  loadInterswitchInlineScript,
+  launchHostedInterswitchCheckout,
   verifyInterswitchFunding,
 } from '@/services/interswitchPaymentService';
 
@@ -50,25 +49,16 @@ export default function FundWalletPage() {
         amount: Number(amount),
         email: user.email,
         fullName: customerName,
+        currency: '566',
         userId: user.id,
       });
 
-      await loadInterswitchInlineScript(initResult.mode);
-
       setState('checkout');
-      setMessage('Checkout opened. Complete payment to continue verification.');
-
-      launchInlineCheckout({
-        merchant_code: initResult.merchantCode,
-        pay_item_id: initResult.payItemId,
-        pay_item_name: initResult.payItemName,
-        txn_ref: initResult.txnRef,
-        amount: initResult.amountMinor,
-        currency: initResult.currency,
-        cust_email: user.email,
-        cust_name: customerName,
-        site_redirect_url: initResult.redirectUrl,
-        mode: initResult.mode,
+      const launchResult = await launchHostedInterswitchCheckout({
+        checkout: initResult,
+        customerEmail: user.email,
+        customerName,
+        onFallback: (reason) => setMessage(reason),
         onComplete: async (checkoutResponse: unknown) => {
           setState('verifying');
           setMessage('Verifying payment...');
@@ -92,6 +82,12 @@ export default function FundWalletPage() {
               return;
             }
 
+            if (verifyResult.status === 'cancelled') {
+              setState('failed');
+              setMessage('Payment was cancelled. Your wallet was not credited.');
+              return;
+            }
+
             setState('failed');
             setMessage(verifyResult.message || 'Payment verification failed.');
           } catch (verifyError) {
@@ -100,6 +96,10 @@ export default function FundWalletPage() {
           }
         },
       });
+
+      if (launchResult.launchedMode === 'inline') {
+        setMessage('Checkout opened. Complete payment to continue verification.');
+      }
     } catch (err) {
       const errorValue = err as Error;
       setError(errorValue.message || 'Funding failed. Please try again.');

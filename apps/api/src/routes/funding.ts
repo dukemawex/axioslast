@@ -18,6 +18,7 @@ const initiateSchema = z.object({
   email: z.string().email().optional(),
   fullName: z.string().trim().min(2).max(120).optional(),
   name: z.string().trim().min(2).max(120).optional(),
+  currency: z.string().trim().min(3).max(3).optional(),
 });
 
 const verifySchema = z.object({
@@ -58,7 +59,7 @@ router.post('/initiate', async (req: AuthRequest, res: Response): Promise<void> 
       email: payload.email || user.email,
       fullName,
       amountMajor: payload.amount,
-      currency: '566',
+      currency: payload.currency || '566',
     });
 
     res.status(200).json({

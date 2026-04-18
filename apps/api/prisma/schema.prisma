@@ -101,6 +101,7 @@ model InterswitchPayment {
   id                          String                   @id @default(cuid())
   userId                      String
   email                       String
+  customerName                String?
   txnRef                      String                   @unique
   provider                    String                   @default("interswitch")
   amountMajor                 Decimal                  @db.Decimal(18, 2)
@@ -108,12 +109,14 @@ model InterswitchPayment {
   currency                    String
   status                      InterswitchFundingStatus @default(PENDING)
   providerResponseCode        String?
+  providerResponseMessage     String?
   providerResponseDescription String?
   merchantReference           String?
   paymentReference            String?
   retrievalReferenceNumber    String?
   rawInitPayload              Json?
-  rawVerifyPayload            Json?
+  rawCheckoutCallback         Json?
+  rawVerifyResponse           Json?
   processedAt                 DateTime?
   createdAt                   DateTime                 @default(now())
   updatedAt                   DateTime                 @updatedAt
@@ -197,6 +200,7 @@ enum InterswitchFundingStatus {
   PENDING
   SUCCESS
   FAILED
+  CANCELLED
   UNVERIFIED
 }
 

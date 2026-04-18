@@ -32,6 +32,7 @@ const envSchema = z.object({
   INTERSWITCH_TRANSFER_SECRET_KEY: z.string().min(1).default('placeholder-transfer-secret'),
   INTERSWITCH_CLIENT_ID: z.string().min(1).default('placeholder-client-id'),
   INTERSWITCH_CLIENT_SECRET: z.string().min(1).default('placeholder-client-secret'),
+  INTERSWITCH_SECRET_KEY: z.string().min(1).optional(),
   INTERSWITCH_MERCHANT_CODE: z.string().min(1).default('placeholder-merchant-code'),
   INTERSWITCH_PAY_ITEM_ID: z.string().min(1).default('placeholder-pay-item-id'),
   INTERSWITCH_PAY_ITEM_NAME: z.string().min(1).default('Wallet Funding'),
@@ -45,6 +46,11 @@ const envSchema = z.object({
   TWILIO_PHONE_NUMBER: z.string().min(1).default('placeholder-twilio-number'),
   EMAIL_FROM: z.string().email().default('info@axiospay.space'),
   APP_BASE_URL: z.string().url().default('http://localhost:8080').transform((value) => new URL(value).origin),
+  BACKEND_URL: z
+    .string()
+    .url()
+    .default('http://localhost:8080')
+    .transform((value) => new URL(value).origin),
   FRONTEND_URL: z
     .string()
     .url()
@@ -103,6 +109,7 @@ const defaultedKeys = [
   'INTERSWITCH_TRANSFER_SECRET_KEY',
   'INTERSWITCH_CLIENT_ID',
   'INTERSWITCH_CLIENT_SECRET',
+  'INTERSWITCH_SECRET_KEY',
   'INTERSWITCH_MERCHANT_CODE',
   'INTERSWITCH_PAY_ITEM_ID',
   'INTERSWITCH_PAY_ITEM_NAME',
@@ -135,6 +142,7 @@ const normalizedEnv = {
     result.data.JWT_ACCESS_SECRET ?? result.data.JWT_SECRET ?? generatedAccessSecret,
   JWT_REFRESH_SECRET:
     result.data.JWT_REFRESH_SECRET ?? result.data.JWT_SECRET ?? generatedRefreshSecret,
+  INTERSWITCH_CLIENT_SECRET: result.data.INTERSWITCH_CLIENT_SECRET || result.data.INTERSWITCH_SECRET_KEY,
   // BASE_URL is kept for requested .env compatibility, while INTERSWITCH_BASE_URL
   // is the canonical key consumed by services in this codebase.
   INTERSWITCH_BASE_URL: result.data.INTERSWITCH_BASE_URL || result.data.BASE_URL,

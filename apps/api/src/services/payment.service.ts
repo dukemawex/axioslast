@@ -58,13 +58,16 @@ export interface InitPaymentResult {
   txnRef: string;
   amountMinor: number;
   currency: string;
+  customerEmail: string;
+  customerName: string;
   mode: 'TEST' | 'LIVE';
   redirectUrl: string;
+  redirectCheckoutUrl: string;
 }
 
 export interface VerifyPaymentResult {
   success: boolean;
-  status: 'success' | 'failed' | 'unverified' | 'pending';
+  status: 'success' | 'failed' | 'unverified' | 'pending' | 'cancelled';
   message: string;
   txnRef: string;
   amountMinor: number;
@@ -81,10 +84,9 @@ const VERIFY_PATH = '/collections/api/v1/gettransaction.json';
 
 const INTEGRATION_MODE = env.INTERSWITCH_MODE;
 
-const VERIFY_BASE_URL =
-  INTEGRATION_MODE === 'LIVE'
-    ? 'https://webpay.interswitchng.com'
-    : 'https://qa.interswitchng.com';
+const VERIFY_BASE_URL = INTEGRATION_MODE === 'LIVE' ? 'https://webpay.interswitchng.com' : 'https://qa.interswitchng.com';
+const HOSTED_BASE_URL =
+  INTEGRATION_MODE === 'LIVE' ? 'https://newwebpay.interswitchng.com' : 'https://newwebpay.qa.interswitchng.com';
 
 const sanitizeCurrencyNumericCode = (raw?: string): string => {
   const cleaned = (raw || '').trim();
@@ -142,11 +144,58 @@ function toJsonValue(value: unknown): Prisma.InputJsonValue {
   return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 }
 
-function mapStatus(status: InterswitchFundingStatus): 'success' | 'failed' | 'unverified' | 'pending' {
+function mapStatus(status: InterswitchFundingStatus): 'success' | 'failed' | 'unverified' | 'pending' | 'cancelled' {
   if (status === 'SUCCESS') return 'success';
+  if (status === 'CANCELLED') return 'cancelled';
   if (status === 'FAILED') return 'failed';
   if (status === 'UNVERIFIED') return 'unverified';
   return 'pending';
+}
+
+function isCheckoutCancelledSignal(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object') {
+    return false;
+  }
+  const body = payload as Record<string, unknown>;
+  const probe = [
+    body.status,
+    body.responseCode,
+    body.response_code,
+    body.message,
+    body.description,
+    body.event,
+  ]
+    .map((item) => String(item || '').toLowerCase())
+    .join(' ');
+
+  return probe.includes('cancel') || probe.includes('close');
+}
+
+function buildRedirectCheckoutUrl(params: {
+  merchantCode: string;
+  payItemId: string;
+  payItemName: string;
+  txnRef: string;
+  amountMinor: number;
+  currency: string;
+  customerEmail: string;
+  customerName: string;
+  redirectUrl: string;
+  mode: 'TEST' | 'LIVE';
+}): string {
+  const search = new URLSearchParams({
+    merchant_code: params.merchantCode,
+    pay_item_id: params.payItemId,
+    pay_item_name: params.payItemName,
+    txn_ref: params.txnRef,
+    amount: String(params.amountMinor),
+    currency: params.currency,
+    cust_email: params.customerEmail,
+    cust_name: params.customerName,
+    site_redirect_url: params.redirectUrl,
+    mode: params.mode,
+  });
+  return `${HOSTED_BASE_URL}/collections/w/pay?${search.toString()}`;
 }
 
 async function requeryPayment(txnRef: string, amountMinor: number): Promise<RequeryResponse> {
@@ -179,14 +228,34 @@ export class PaymentService {
     const txnRef = generateTransactionRef();
     const payItemName = env.INTERSWITCH_PAY_ITEM_NAME || 'Wallet Funding';
     const redirectUrl = `${env.FRONTEND_URL}/deposit/callback?txnref=${encodeURIComponent(txnRef)}`;
+    const redirectCheckoutUrl = buildRedirectCheckoutUrl({
+      merchantCode: env.INTERSWITCH_MERCHANT_CODE,
+      payItemId: env.INTERSWITCH_PAY_ITEM_ID,
+      payItemName,
+      txnRef,
+      amountMinor,
+      currency: input.currency || CURRENCY_NUMERIC_CODE,
+      customerEmail: input.email,
+      customerName: input.fullName,
+      redirectUrl,
+      mode: INTEGRATION_MODE,
+    });
 
     const amountMajorDecimal = new Decimal(input.amountMajor).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    console.info('[Interswitch][Init] creating pending payment', {
+      userId: input.userId,
+      txnRef,
+      amountMajor: String(amountMajorDecimal),
+      amountMinor,
+      mode: INTEGRATION_MODE,
+    });
 
     await prisma.$transaction(async (tx) => {
       await tx.interswitchPayment.create({
         data: {
           userId: input.userId,
           email: input.email,
+          customerName: input.fullName,
           txnRef,
           provider: 'interswitch',
           amountMajor: amountMajorDecimal,
@@ -202,6 +271,7 @@ export class PaymentService {
             currency: input.currency || CURRENCY_NUMERIC_CODE,
             mode: INTEGRATION_MODE,
             redirectUrl,
+            redirectCheckoutUrl,
             customerEmail: input.email,
             customerName: input.fullName,
           },
@@ -238,8 +308,11 @@ export class PaymentService {
       txnRef,
       amountMinor,
       currency: input.currency || CURRENCY_NUMERIC_CODE,
+      customerEmail: input.email,
+      customerName: input.fullName,
       mode: INTEGRATION_MODE,
       redirectUrl,
+      redirectCheckoutUrl,
     };
   }
 
@@ -251,6 +324,11 @@ export class PaymentService {
     if (!payment || payment.userId !== input.userId) {
       throw new PaymentException('Transaction not found', 404, 'TRANSACTION_NOT_FOUND');
     }
+    console.info('[Interswitch][Verify] verification started', {
+      txnRef: payment.txnRef,
+      userId: payment.userId,
+      currentStatus: payment.status,
+    });
 
     if (payment.status === 'SUCCESS') {
       return {
@@ -268,22 +346,87 @@ export class PaymentService {
         retrievalReferenceNumber: payment.retrievalReferenceNumber || undefined,
       };
     }
+    if (payment.status === 'CANCELLED') {
+      return {
+        success: false,
+        status: 'cancelled',
+        message: 'Payment was cancelled',
+        txnRef: payment.txnRef,
+        amountMinor: Number(payment.amountMinor),
+        amountMajor: Number(payment.amountMajor),
+        currency: payment.currency,
+        wasAlreadyProcessed: true,
+      };
+    }
 
     const expectedAmountMinor = input.expectedAmountMinor ?? Number(payment.amountMinor);
     if (expectedAmountMinor !== Number(payment.amountMinor)) {
       throw new PaymentException('Amount mismatch for verification request', 400, 'AMOUNT_MISMATCH');
     }
 
+    if (input.checkoutResponse !== undefined) {
+      await prisma.interswitchPayment.update({
+        where: { id: payment.id },
+        data: {
+          rawCheckoutCallback: toJsonValue(input.checkoutResponse),
+        },
+      });
+    }
+
+    if (isCheckoutCancelledSignal(input.checkoutResponse)) {
+      await prisma.$transaction(async (tx) => {
+        await tx.interswitchPayment.update({
+          where: { id: payment.id },
+          data: {
+            status: 'CANCELLED',
+            providerResponseMessage: 'Checkout cancelled by user',
+            providerResponseDescription: 'Checkout cancelled by user',
+            rawCheckoutCallback: toJsonValue(input.checkoutResponse),
+          },
+        });
+        await tx.transaction.updateMany({
+          where: {
+            reference: payment.txnRef,
+            userId: payment.userId,
+            status: 'PENDING',
+          },
+          data: {
+            status: 'FAILED',
+          },
+        });
+      });
+      return {
+        success: false,
+        status: 'cancelled',
+        message: 'Payment was cancelled',
+        txnRef: payment.txnRef,
+        amountMinor: Number(payment.amountMinor),
+        amountMajor: Number(payment.amountMajor),
+        currency: payment.currency,
+        wasAlreadyProcessed: false,
+      };
+    }
+
     let verifyRaw: RequeryResponse;
     try {
+      console.info('[Interswitch][Verify] sending confirmation request', {
+        baseUrl: VERIFY_BASE_URL,
+        txnRef: payment.txnRef,
+        amount: expectedAmountMinor,
+      });
       verifyRaw = await requeryPayment(payment.txnRef, expectedAmountMinor);
+      console.info('[Interswitch][Verify] confirmation response received', {
+        txnRef: payment.txnRef,
+        responseCode: verifyRaw.ResponseCode || verifyRaw.responseCode || '',
+      });
     } catch (error) {
       await prisma.interswitchPayment.update({
         where: { id: payment.id },
         data: {
           status: 'UNVERIFIED',
+          providerResponseMessage: error instanceof Error ? error.message : 'Requery failed',
           providerResponseDescription: error instanceof Error ? error.message : 'Requery failed',
-          rawVerifyPayload: {
+          rawVerifyResponse: {
             checkoutResponse: input.checkoutResponse ?? null,
             requeryError: error instanceof Error ? error.message : String(error),
           },
@@ -314,14 +457,15 @@ export class PaymentService {
       await prisma.$transaction(async (tx) => {
         await tx.interswitchPayment.update({
           where: { id: payment.id },
-          data: {
-            status: failureStatus,
-            providerResponseCode: normalized.responseCode || null,
-            providerResponseDescription: normalized.responseDescription || 'Payment verification failed',
-            merchantReference: normalized.merchantReference || null,
-            paymentReference: normalized.paymentReference || null,
-            retrievalReferenceNumber: normalized.retrievalReferenceNumber || null,
-          rawVerifyPayload: {
+        data: {
+          status: failureStatus,
+          providerResponseCode: normalized.responseCode || null,
+          providerResponseMessage: normalized.responseDescription || 'Payment verification failed',
+          providerResponseDescription: normalized.responseDescription || 'Payment verification failed',
+          merchantReference: normalized.merchantReference || null,
+          paymentReference: normalized.paymentReference || null,
+          retrievalReferenceNumber: normalized.retrievalReferenceNumber || null,
+          rawVerifyResponse: {
             checkoutResponse: input.checkoutResponse ?? null,
             requeryResponse: toJsonValue(verifyRaw),
           } as Prisma.InputJsonValue,
@@ -374,11 +518,12 @@ export class PaymentService {
         data: {
           status: 'SUCCESS',
           providerResponseCode: normalized.responseCode,
+          providerResponseMessage: normalized.responseDescription || 'Approved',
           providerResponseDescription: normalized.responseDescription || 'Approved',
           merchantReference: normalized.merchantReference,
           paymentReference: normalized.paymentReference || null,
           retrievalReferenceNumber: normalized.retrievalReferenceNumber || null,
-          rawVerifyPayload: {
+          rawVerifyResponse: {
             checkoutResponse: input.checkoutResponse ?? null,
             requeryResponse: toJsonValue(verifyRaw),
           } as Prisma.InputJsonValue,

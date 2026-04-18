@@ -229,6 +229,7 @@ export const api = {
       email: string;
       fullName?: string;
       name?: string;
+      currency?: string;
       userId?: string;
     }) => apiClient.post('/payments/interswitch/init', data),
     verifyInterswitch: (data: {

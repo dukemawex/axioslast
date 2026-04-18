@@ -4,8 +4,7 @@ import { useState } from 'react';
 import { useAuthStore } from '@/store/authStore';
 import {
   initInterswitchFunding,
-  launchInlineCheckout,
-  loadInterswitchInlineScript,
+  launchHostedInterswitchCheckout,
   verifyInterswitchFunding,
 } from '@/services/interswitchPaymentService';
 
@@ -48,25 +47,16 @@ export default function FundWalletPage() {
         amount: amountValue,
         email: email.trim(),
         fullName: customerName,
+        currency: '566',
         userId: user.id,
       });
 
-      await loadInterswitchInlineScript(initResult.mode);
-
       setState('checkout');
-      setMessage('Checkout opened. Complete payment to continue verification.');
-
-      launchInlineCheckout({
-        merchant_code: initResult.merchantCode,
-        pay_item_id: initResult.payItemId,
-        pay_item_name: initResult.payItemName,
-        txn_ref: initResult.txnRef,
-        amount: initResult.amountMinor,
-        currency: initResult.currency,
-        cust_email: email.trim(),
-        cust_name: customerName,
-        site_redirect_url: initResult.redirectUrl,
-        mode: initResult.mode,
+      const launchResult = await launchHostedInterswitchCheckout({
+        checkout: initResult,
+        customerEmail: email.trim(),
+        customerName,
+        onFallback: (reason) => setMessage(reason),
         onComplete: async (checkoutResponse: unknown) => {
           setState('verifying');
           setMessage('Verifying payment...');
@@ -90,6 +80,12 @@ export default function FundWalletPage() {
               return;
             }
 
+            if (verifyResult.status === 'cancelled') {
+              setState('failed');
+              setMessage('Payment was cancelled. Wallet not credited.');
+              return;
+            }
+
             setState('failed');
             setMessage(verifyResult.message || 'Payment failed.');
           } catch (verifyError) {
@@ -98,6 +94,10 @@ export default function FundWalletPage() {
           }
         },
       });
+
+      if (launchResult.launchedMode === 'inline') {
+        setMessage('Checkout opened. Complete payment to continue verification.');
+      }
     } catch (err: unknown) {
       const e = err as { response?: { data?: { message?: string } }; message?: string };
       setError(e?.response?.data?.message || e?.message || 'Failed to initialize funding.');

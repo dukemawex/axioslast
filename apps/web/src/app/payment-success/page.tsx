@@ -42,6 +42,12 @@ function PaymentSuccessContent() {
           return;
         }
 
+        if (result.status === 'cancelled') {
+          setState('failed');
+          setMessage('Payment was cancelled. Wallet was not credited.');
+          return;
+        }
+
         setState('failed');
         setMessage(result.message || 'Payment verification failed.');
       } catch (err: unknown) {

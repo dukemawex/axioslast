@@ -7,8 +7,7 @@ import { useAuthStore } from '@/store/authStore';
 import { getCountryByCurrency } from '@/lib/countries';
 import {
   initInterswitchFunding,
-  launchInlineCheckout,
-  loadInterswitchInlineScript,
+  launchHostedInterswitchCheckout,
   verifyInterswitchFunding,
 } from '@/services/interswitchPaymentService';
 import { inferCheckoutCancelled } from '@/services/interswitchCheckoutUtils';
@@ -103,25 +102,16 @@ export default function DepositPage() {
         amount: parsedAmount,
         email: email.trim(),
         fullName: customerName,
+        currency: '566',
         userId: user.id,
       });
 
-      await loadInterswitchInlineScript(initResult.mode);
-
       setUiState('checkout');
-      setMessage('Checkout opened. Complete payment to continue verification.');
-
-      launchInlineCheckout({
-        merchant_code: initResult.merchantCode,
-        pay_item_id: initResult.payItemId,
-        pay_item_name: initResult.payItemName,
-        txn_ref: initResult.txnRef,
-        amount: initResult.amountMinor,
-        currency: initResult.currency,
-        cust_email: email.trim(),
-        cust_name: customerName,
-        site_redirect_url: initResult.redirectUrl,
-        mode: initResult.mode,
+      const launchResult = await launchHostedInterswitchCheckout({
+        checkout: initResult,
+        customerEmail: email.trim(),
+        customerName,
+        onFallback: (reason) => setMessage(reason),
         onComplete: async (checkoutResponse: unknown) => {
           setUiState('verifying');
           setMessage('Verifying payment...');
@@ -146,7 +136,7 @@ export default function DepositPage() {
               return;
             }
 
-            if (inferCheckoutCancelled(checkoutResponse)) {
+            if (verifyResult.status === 'cancelled' || inferCheckoutCancelled(checkoutResponse)) {
               setUiState('cancelled');
               setMessage('Payment was cancelled. Your wallet was not credited.');
               return;
@@ -160,6 +150,10 @@ export default function DepositPage() {
           }
         },
       });
+
+      if (launchResult.launchedMode === 'inline') {
+        setMessage('Checkout opened. Complete payment to continue verification.');
+      }
     } catch (error: unknown) {
       setUiState('failed');
       setMessage(error instanceof Error ? error.message : 'Failed to initialize payment. Please try again.');
