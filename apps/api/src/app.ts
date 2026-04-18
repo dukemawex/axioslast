@@ -48,7 +48,7 @@ const vercelPreviewOriginPattern = /^https:\/\/axioslast-web-[a-z0-9-]+\.vercel\
 const corsOptions: cors.CorsOptions = {
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Idempotency-Key', 'X-Requested-With', 'Accept', 'Origin'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'x-pin-token', 'X-Idempotency-Key', 'X-Requested-With', 'Accept', 'Origin'],
   exposedHeaders: ['Content-Type'],
   maxAge: 86400,
   origin: (origin, callback) => {
