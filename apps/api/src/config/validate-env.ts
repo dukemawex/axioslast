@@ -20,8 +20,8 @@ function isPlaceholder(value: string): boolean {
 
 export function validateEnv(): void {
   const hasClientSecret = Boolean(process.env.INTERSWITCH_CLIENT_SECRET || process.env.INTERSWITCH_SECRET_KEY);
-  const missing = REQUIRED_ENV_VARS.filter((key) => !process.env[key]);
-  const placeholder = REQUIRED_ENV_VARS.filter((key) => {
+  const missing: string[] = REQUIRED_ENV_VARS.filter((key) => !process.env[key]);
+  const placeholder: string[] = REQUIRED_ENV_VARS.filter((key) => {
     const value = process.env[key];
     return value ? isPlaceholder(value) : false;
   });
