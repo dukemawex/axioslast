@@ -50,6 +50,7 @@ model User {
   paymentLinks               PaymentLink[]
   paycodes                   Paycode[]
   interswitchPayments        InterswitchPayment[]
+  failedTransfers            FailedTransfer[]
 }
 
 model VerificationCode {
@@ -88,6 +89,12 @@ model Transaction {
   fee          Decimal           @db.Decimal(18, 2)
   reference    String?           @unique
   narration    String?
+  provider     String?           @default("INTERSWITCH")
+  providerReference String?
+  providerStatus String?
+  flutterwaveId String?
+  resolvedAcctName String?
+  feeCharged   Decimal?          @db.Decimal(18, 2)
   metadata     Json?
   createdAt    DateTime          @default(now())
   updatedAt    DateTime          @updatedAt
@@ -191,6 +198,7 @@ enum TransactionStatus {
   PENDING
   PROCESSING
   COMPLETED
+  SETTLED
   REFUNDED
   FAILED
   REVERSED
@@ -261,4 +269,19 @@ model Paycode {
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
+}
+
+model FailedTransfer {
+  id            String   @id @default(cuid())
+  transactionId String?
+  userId        String
+  reference     String
+  provider      String   @default("FLUTTERWAVE")
+  reason        String?
+  metadata      Json?
+  createdAt     DateTime @default(now())
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([reference])
 }

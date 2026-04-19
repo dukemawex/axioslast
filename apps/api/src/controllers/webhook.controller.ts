@@ -3,6 +3,8 @@ import { verifyWebhookSignature } from '../services/interswitch.service';
 import { completeDeposit } from '../services/wallet.service';
 import { prisma } from '../config/prisma';
 import { creditWallet } from '../services/walletService';
+import { env } from '../config/env';
+import * as flutterwave from '../services/flutterwave.service';
 
 export async function interswitchWebhook(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
@@ -58,4 +60,214 @@ export async function interswitchWebhook(req: Request, res: Response, next: Next
     console.error('Webhook error:', err);
     res.status(200).json({ message: 'OK' }); // Always return 200
   }
+}
+
+type FlutterwaveWebhookPayload = {
+  event?: string;
+  data?: {
+    id?: number | string;
+    tx_ref?: string;
+    flw_ref?: string;
+    reference?: string;
+    status?: string;
+  };
+};
+
+async function processFlutterwaveWebhookAsync(event: FlutterwaveWebhookPayload): Promise<void> {
+  const eventType = event.event || '';
+
+  if (eventType === 'charge.completed') {
+    const transactionId = event.data?.id;
+    if (!transactionId) {
+      return;
+    }
+
+    const verification = (await flutterwave.verifyPayment(String(transactionId))) as {
+      data?: {
+        tx_ref?: string;
+        amount?: number | string;
+        currency?: string;
+        status?: string;
+      };
+    };
+
+    const txRef = verification.data?.tx_ref || event.data?.tx_ref;
+    if (!txRef) {
+      return;
+    }
+
+    const transaction = await prisma.transaction.findUnique({ where: { reference: txRef } });
+    if (!transaction) {
+      return;
+    }
+
+    if (transaction.status === 'COMPLETED') {
+      return;
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.wallet.upsert({
+        where: {
+          userId_currency: {
+            userId: transaction.userId,
+            currency: transaction.toCurrency,
+          },
+        },
+        create: {
+          userId: transaction.userId,
+          currency: transaction.toCurrency,
+          balance: transaction.toAmount,
+        },
+        update: {
+          balance: { increment: Number(transaction.toAmount) },
+        },
+      });
+
+      await tx.transaction.update({
+        where: { id: transaction.id },
+        data: {
+          status: 'COMPLETED',
+          providerStatus: verification.data?.status || event.data?.status || 'COMPLETED',
+          flutterwaveId: String(event.data?.id || ''),
+        },
+      });
+
+      await tx.notification.create({
+        data: {
+          userId: transaction.userId,
+          type: 'DEPOSIT',
+          message: `Deposit of ${transaction.toCurrency} ${transaction.toAmount.toString()} completed`,
+          metadata: {
+            reference: transaction.reference,
+            provider: 'FLUTTERWAVE',
+          },
+        },
+      });
+    });
+
+    return;
+  }
+
+  if (eventType === 'transfer.completed') {
+    const providerReference = String(event.data?.id || event.data?.reference || event.data?.flw_ref || '');
+    if (!providerReference) {
+      return;
+    }
+
+    const transaction = await prisma.transaction.findFirst({
+      where: {
+        OR: [
+          { providerReference },
+          { flutterwaveId: providerReference },
+          { reference: event.data?.reference || '' },
+        ],
+      },
+    });
+
+    if (!transaction) {
+      return;
+    }
+
+    if (transaction.status === 'SETTLED') {
+      return;
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.transaction.update({
+        where: { id: transaction.id },
+        data: {
+          status: 'SETTLED',
+          providerStatus: event.data?.status || 'COMPLETED',
+        },
+      });
+
+      await tx.notification.create({
+        data: {
+          userId: transaction.userId,
+          type: 'WITHDRAWAL',
+          message: `Transfer ${transaction.reference || transaction.id} has settled`,
+          metadata: {
+            providerReference,
+            provider: 'FLUTTERWAVE',
+          },
+        },
+      });
+    });
+
+    return;
+  }
+
+  if (eventType === 'transfer.failed') {
+    const providerReference = String(event.data?.id || event.data?.reference || event.data?.flw_ref || '');
+    if (!providerReference) {
+      return;
+    }
+
+    const transaction = await prisma.transaction.findFirst({
+      where: {
+        OR: [
+          { providerReference },
+          { flutterwaveId: providerReference },
+          { reference: event.data?.reference || '' },
+        ],
+      },
+    });
+
+    if (!transaction) {
+      return;
+    }
+
+    if (transaction.status === 'FAILED') {
+      return;
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.wallet.update({
+        where: {
+          userId_currency: {
+            userId: transaction.userId,
+            currency: transaction.fromCurrency,
+          },
+        },
+        data: {
+          balance: { increment: Number(transaction.fromAmount) },
+        },
+      });
+
+      await tx.transaction.update({
+        where: { id: transaction.id },
+        data: {
+          status: 'FAILED',
+          providerStatus: event.data?.status || 'FAILED',
+        },
+      });
+
+      await tx.notification.create({
+        data: {
+          userId: transaction.userId,
+          type: 'WITHDRAWAL',
+          message: `Transfer ${transaction.reference || transaction.id} failed and funds were reversed`,
+          metadata: {
+            providerReference,
+            provider: 'FLUTTERWAVE',
+          },
+        },
+      });
+    });
+  }
+}
+
+export async function flutterwaveWebhook(req: Request, res: Response): Promise<void> {
+  const hash = req.headers['verif-hash'];
+  if (!hash || hash !== env.FLUTTERWAVE_WEBHOOK_SECRET) {
+    res.status(401).send('Unauthorized');
+    return;
+  }
+
+  const payload = req.body as FlutterwaveWebhookPayload;
+  res.status(200).send('OK');
+
+  processFlutterwaveWebhookAsync(payload).catch((error) => {
+    console.error('[FlutterwaveWebhook] processing failed', error);
+  });
 }

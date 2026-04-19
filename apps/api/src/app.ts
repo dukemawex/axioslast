@@ -8,6 +8,7 @@ import { errorMiddleware } from './middleware/error.middleware';
 import apiRoutes from './routes/index';
 import fundingRoutes from './routes/funding';
 import transfersRoutes from './routes/transfers.routes';
+import { flutterwaveWebhook } from './controllers/webhook.controller';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -146,6 +147,8 @@ app.get('/health', (_req: Request, res: Response) => {
 app.get('/', (_req: Request, res: Response) => {
   res.json({ service: 'Axios Pay API', status: 'running', endpoints: ['/health', '/api/v1/*'] });
 });
+
+app.post('/webhooks/flutterwave', express.json(), flutterwaveWebhook);
 
 app.use('/api/v1', apiRoutes);
 app.use('/api/funding', fundingRoutes);

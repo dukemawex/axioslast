@@ -102,3 +102,40 @@ export async function getWalletBalance(reference: string): Promise<{ status: str
     status: response.data?.data?.status ?? 'pending',
   };
 }
+
+export async function fetchBanks(country: string): Promise<Array<{ id: string; code: string; name: string }>> {
+  const response = await apiClient.get('/transfers/banks', { params: { country } });
+  return response.data;
+}
+
+export async function initiateTransfer(payload: {
+  amount: number;
+  sourceCurrency: 'NGN' | 'UGX' | 'KES' | 'GHS' | 'ZAR';
+  destinationCurrency: 'NGN' | 'UGX' | 'KES' | 'GHS' | 'ZAR';
+  accountNumber: string;
+  bankCode: string;
+  country: string;
+  narration?: string;
+}): Promise<{
+  previewId: string;
+  recipientName: string;
+  exchangeRate: string;
+  youSend: string;
+  theyReceive: string;
+  fee: string;
+  expiresIn: number;
+}> {
+  const response = await apiClient.post('/transfers/initiate', payload);
+  return response.data;
+}
+
+export async function confirmTransfer(
+  previewId: string,
+  pin: string
+): Promise<{ transferId: string; status: string; message: string }> {
+  const response = await apiClient.post('/transfers/confirm', {
+    previewId,
+    transactionPin: pin,
+  });
+  return response.data;
+}

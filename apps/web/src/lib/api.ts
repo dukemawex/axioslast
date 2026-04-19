@@ -243,6 +243,20 @@ export const api = {
       checkoutResponse?: unknown;
     }) => apiClient.post('/payments/interswitch/verify', data),
   },
+  transfers: {
+    fetchBanks: (country: string) => apiClient.get('/transfers/banks', { params: { country } }),
+    initiateTransfer: (data: {
+      amount: number;
+      sourceCurrency: 'NGN' | 'UGX' | 'KES' | 'GHS' | 'ZAR';
+      destinationCurrency: 'NGN' | 'UGX' | 'KES' | 'GHS' | 'ZAR';
+      accountNumber: string;
+      bankCode: string;
+      country: string;
+      narration?: string;
+    }) => apiClient.post('/transfers/initiate', data),
+    confirmTransfer: (previewId: string, pin: string) =>
+      apiClient.post('/transfers/confirm', { previewId, transactionPin: pin }),
+  },
   rates: {
     getAll: () => apiClient.get('/rates'),
     getRate: (from: string, to: string) => apiClient.get(`/rates/${from}/${to}`),

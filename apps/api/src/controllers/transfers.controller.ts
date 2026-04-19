@@ -1,179 +1,299 @@
 import crypto from 'crypto';
-import axios, { AxiosError } from 'axios';
-import { Request, Response } from 'express';
+import { Response, NextFunction } from 'express';
 import { z } from 'zod';
-import { env } from '../config/env';
-import { getInterswitchToken } from '../services/interswitchAuth';
-import {
-  generateInterswitchSignature,
-  InterswitchSignatureMethod,
-} from '../services/interswitchSignature';
-
-const resolveAccountSchema = z.object({
-  bankCode: z.string().trim().min(1),
-  accountNumber: z.string().trim().regex(/^\d{6,18}$/),
-});
+import Decimal from 'decimal.js';
+import { AuthRequest } from '../middleware/auth.middleware';
+import { prisma } from '../config/prisma';
+import { redis } from '../config/redis';
+import { getRate } from '../services/rates.service';
+import { verifyPin } from '../services/pin.service';
+import * as flutterwave from '../services/flutterwave.service';
 
 const initiateTransferSchema = z.object({
   amount: z.number().positive(),
-  destinationBankCode: z.string().trim().min(1),
-  destinationAccountNumber: z.string().trim().regex(/^\d{6,18}$/),
-  narration: z.string().trim().min(1).max(200),
+  sourceCurrency: z.enum(['NGN', 'UGX', 'KES', 'GHS', 'ZAR']),
+  destinationCurrency: z.enum(['NGN', 'UGX', 'KES', 'GHS', 'ZAR']),
+  accountNumber: z.string().trim().regex(/^\d{6,18}$/),
+  bankCode: z.string().trim().min(1),
+  country: z.string().trim().regex(/^[a-zA-Z]{2}$/).transform((value) => value.toUpperCase()),
+  narration: z.string().trim().min(1).max(200).optional(),
 });
 
-interface NameEnquiryResponse {
-  accountName?: string;
-  data?: {
-    accountName?: string;
-  };
+const confirmTransferSchema = z.object({
+  previewId: z.string().trim().min(1),
+  transactionPin: z.string().trim().regex(/^\d{4}$/),
+});
+
+interface TransferPreview {
+  previewId: string;
+  userId: string;
+  amount: string;
+  sourceCurrency: string;
+  destinationCurrency: string;
+  accountNumber: string;
+  bankCode: string;
+  country: string;
+  narration: string;
+  recipientName: string;
+  exchangeRate: string;
+  theyReceive: string;
+  fee: string;
+  reference: string;
+  createdAt: string;
 }
 
-interface TransferResponse {
-  status?: string;
-  responseCode?: string;
-  responseMessage?: string;
-  transactionId?: string;
-  reference?: string;
-  data?: Record<string, unknown>;
+const PREVIEW_TTL_SECONDS = 60;
+const TRANSFER_FEE_RATE = new Decimal('0.015');
+
+function buildPreviewKey(userId: string, previewId: string): string {
+  return `transfer:preview:${userId}:${previewId}`;
 }
 
-function logInterswitchError(context: string, error: unknown): void {
-  if (axios.isAxiosError(error)) {
-    const axiosError = error as AxiosError;
-    console.error(`[InterswitchTransfer] ${context} failed`, {
-      status: axiosError.response?.status,
-      data: axiosError.response?.data,
-      message: axiosError.message,
-    });
-    return;
-  }
-
-  console.error(`[InterswitchTransfer] ${context} failed`, error);
-}
-
-export async function resolveAccountName(req: Request, res: Response): Promise<void> {
-  const parsed = resolveAccountSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({
-      error: 'VALIDATION_ERROR',
-      message: 'Invalid bankCode or accountNumber supplied',
-      details: parsed.error.flatten(),
-    });
-    return;
-  }
-
-  const { bankCode, accountNumber } = parsed.data;
-
+export async function getBanks(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const token = await getInterswitchToken();
-    const endpoint = `${env.INTERSWITCH_NAME_ENQUIRY_BASE_URL}/banks/${encodeURIComponent(bankCode)}/accounts/${encodeURIComponent(accountNumber)}`;
-
-    const response = await axios.get<NameEnquiryResponse>(endpoint, {
-      timeout: 20000,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        TerminalId: env.INTERSWITCH_TERMINAL_ID,
-      },
-    });
-
-    const accountName = response.data.accountName ?? response.data.data?.accountName;
-
-    if (!accountName) {
-      console.error('[InterswitchTransfer] Name enquiry missing accountName', {
-        bankCode,
-        accountNumber,
-        responseData: response.data,
-      });
-      res.status(502).json({
-        error: 'NAME_ENQUIRY_FAILED',
-        message: 'Unable to resolve account name from provider response.',
-      });
+    const country = typeof req.query.country === 'string' ? req.query.country.trim().toUpperCase() : '';
+    if (!country) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', message: 'country query parameter is required' });
       return;
     }
 
-    res.status(200).json({
-      bankCode,
-      accountNumber,
-      accountName,
-    });
-  } catch (error) {
-    logInterswitchError('Name enquiry', error);
-
-    if (axios.isAxiosError(error) && error.response?.status === 404) {
-      res.status(404).json({
-        error: 'ACCOUNT_NOT_FOUND',
-        message: 'Account not found',
-      });
-      return;
-    }
-
-    res.status(502).json({
-      error: 'NAME_ENQUIRY_FAILED',
-      message: 'Unable to resolve account name right now.',
-    });
+    const banks = await flutterwave.getBanks(country);
+    res.json(banks);
+  } catch (err) {
+    next(err);
   }
 }
 
-export async function initiateTransfer(req: Request, res: Response): Promise<void> {
-  const parsed = initiateTransferSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({
-      error: 'VALIDATION_ERROR',
-      message: 'Invalid transfer payload',
-      details: parsed.error.flatten(),
-    });
-    return;
-  }
-
-  const { amount, destinationBankCode, destinationAccountNumber, narration } = parsed.data;
-  const reference = crypto.randomUUID();
-  const signatureMethod: InterswitchSignatureMethod = 'SHA-512';
-
+export async function initiateTransfer(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const token = await getInterswitchToken();
-    const signature = generateInterswitchSignature(
-      amount,
-      reference,
-      destinationAccountNumber,
-      env.INTERSWITCH_TRANSFER_SECRET_KEY,
-      signatureMethod
-    );
+    const userId = req.userId!;
+    const data = initiateTransferSchema.parse(req.body);
+    const amount = new Decimal(data.amount);
 
-    const response = await axios.post<TransferResponse>(
-      env.INTERSWITCH_FUNDS_TRANSFER_URL,
-      {
-        amount,
-        reference,
-        destinationBankCode,
-        destinationAccountNumber,
-        narration,
-      },
-      {
-        timeout: 25000,
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Signature: signature,
-          SignatureMethod: signatureMethod,
-          TerminalId: env.INTERSWITCH_TERMINAL_ID,
-          'Content-Type': 'application/json',
+    const wallet = await prisma.wallet.findUnique({
+      where: {
+        userId_currency: {
+          userId,
+          currency: data.sourceCurrency,
         },
-      }
+      },
+    });
+
+    if (!wallet || new Decimal(wallet.balance.toString()).lt(amount)) {
+      throw new Error('INSUFFICIENT_BALANCE');
+    }
+
+    const rate =
+      data.sourceCurrency === data.destinationCurrency
+        ? new Decimal(1)
+        : await getRate(data.sourceCurrency, data.destinationCurrency);
+
+    const recipient = await flutterwave.resolveAccount(data.accountNumber, data.bankCode, data.country);
+
+    const fee = amount.mul(TRANSFER_FEE_RATE).toDecimalPlaces(2, Decimal.ROUND_UP);
+    const theyReceive = amount
+      .minus(fee)
+      .mul(rate)
+      .toDecimalPlaces(2, Decimal.ROUND_DOWN);
+
+    const previewId = crypto.randomUUID();
+    const reference = `AXP-FLW-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+
+    const preview: TransferPreview = {
+      previewId,
+      userId,
+      amount: amount.toString(),
+      sourceCurrency: data.sourceCurrency,
+      destinationCurrency: data.destinationCurrency,
+      accountNumber: data.accountNumber,
+      bankCode: data.bankCode,
+      country: data.country,
+      narration: data.narration || 'Wallet withdrawal',
+      recipientName: recipient.accountName,
+      exchangeRate: rate.toString(),
+      theyReceive: theyReceive.toString(),
+      fee: fee.toString(),
+      reference,
+      createdAt: new Date().toISOString(),
+    };
+
+    await redis.set(
+      buildPreviewKey(userId, previewId),
+      JSON.stringify(preview),
+      'EX',
+      PREVIEW_TTL_SECONDS
     );
 
-    res.status(200).json({
-      reference,
-      status: response.data.status ?? 'PROCESSING',
-      responseCode: response.data.responseCode,
-      responseMessage: response.data.responseMessage,
-      transactionId: response.data.transactionId,
-      providerResponse: response.data,
+    res.json({
+      previewId,
+      recipientName: preview.recipientName,
+      exchangeRate: preview.exchangeRate,
+      youSend: preview.amount,
+      theyReceive: preview.theyReceive,
+      fee: preview.fee,
+      expiresIn: PREVIEW_TTL_SECONDS,
     });
-  } catch (error) {
-    logInterswitchError('Funds transfer', error);
-    res.status(502).json({
-      error: 'TRANSFER_INITIATION_FAILED',
-      message: 'Unable to initiate transfer right now.',
-      reference,
-    });
+  } catch (err) {
+    if (err instanceof z.ZodError) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', details: err.errors });
+      return;
+    }
+    next(err);
   }
 }
+
+export async function confirmTransfer(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const userId = req.userId!;
+    const data = confirmTransferSchema.parse(req.body);
+
+    await verifyPin(userId, data.transactionPin);
+
+    const previewRaw = await redis.get(buildPreviewKey(userId, data.previewId));
+    if (!previewRaw) {
+      res.status(400).json({
+        error: 'PREVIEW_EXPIRED',
+        message: 'Transfer preview expired, please initiate again',
+      });
+      return;
+    }
+
+    const preview = JSON.parse(previewRaw) as TransferPreview;
+
+    const debitAmount = new Decimal(preview.amount);
+
+    const wallet = await prisma.wallet.findUnique({
+      where: {
+        userId_currency: {
+          userId,
+          currency: preview.sourceCurrency,
+        },
+      },
+    });
+
+    if (!wallet || new Decimal(wallet.balance.toString()).lt(debitAmount)) {
+      throw new Error('INSUFFICIENT_BALANCE');
+    }
+
+    const transaction = await prisma.$transaction(async (tx) => {
+      await tx.wallet.update({
+        where: {
+          userId_currency: {
+            userId,
+            currency: preview.sourceCurrency,
+          },
+        },
+        data: {
+          balance: { decrement: debitAmount.toNumber() },
+        },
+      });
+
+      return tx.transaction.create({
+        data: {
+          userId,
+          type: 'WITHDRAWAL',
+          status: 'PENDING',
+          fromCurrency: preview.sourceCurrency,
+          toCurrency: preview.destinationCurrency,
+          fromAmount: debitAmount,
+          toAmount: new Decimal(preview.theyReceive),
+          exchangeRate: new Decimal(preview.exchangeRate),
+          fee: new Decimal(preview.fee),
+          reference: preview.reference,
+          narration: preview.narration,
+          provider: 'FLUTTERWAVE',
+          resolvedAcctName: preview.recipientName,
+          feeCharged: new Decimal(preview.fee),
+          metadata: {
+            bankCode: preview.bankCode,
+            accountNumber: preview.accountNumber,
+            country: preview.country,
+            previewId: preview.previewId,
+          },
+        },
+      });
+    });
+
+    try {
+      const transfer = await flutterwave.initiateTransfer({
+        accountBank: preview.bankCode,
+        accountNumber: preview.accountNumber,
+        amount: Number(preview.theyReceive),
+        currency: preview.destinationCurrency,
+        narration: preview.narration,
+        reference: preview.reference,
+        debitCurrency: preview.sourceCurrency,
+      });
+
+      await prisma.transaction.update({
+        where: { id: transaction.id },
+        data: {
+          providerReference: transfer.transferId,
+          providerStatus: transfer.status,
+          flutterwaveId: transfer.transferId,
+        },
+      });
+
+      await redis.del(buildPreviewKey(userId, data.previewId));
+
+      res.json({
+        transferId: transfer.transferId,
+        status: 'PENDING',
+        message: 'Transfer initiated successfully',
+      });
+      return;
+    } catch (providerError) {
+      await prisma.$transaction(async (tx) => {
+        await tx.wallet.update({
+          where: {
+            userId_currency: {
+              userId,
+              currency: preview.sourceCurrency,
+            },
+          },
+          data: {
+            balance: { increment: debitAmount.toNumber() },
+          },
+        });
+
+        await tx.transaction.update({
+          where: { id: transaction.id },
+          data: {
+            status: 'FAILED',
+            providerStatus: 'FAILED',
+          },
+        });
+
+        await tx.failedTransfer.create({
+          data: {
+            transactionId: transaction.id,
+            userId,
+            reference: preview.reference,
+            provider: 'FLUTTERWAVE',
+            reason: providerError instanceof Error ? providerError.message : 'Unknown provider error',
+            metadata: {
+              previewId: preview.previewId,
+              bankCode: preview.bankCode,
+              accountNumber: preview.accountNumber,
+            },
+          },
+        });
+      });
+
+      await redis.del(buildPreviewKey(userId, data.previewId));
+
+      res.status(502).json({
+        error: 'TRANSFER_INITIATION_FAILED',
+        message: 'Unable to complete transfer right now. Your wallet debit has been reversed.',
+      });
+      return;
+    }
+  } catch (err) {
+    if (err instanceof z.ZodError) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', details: err.errors });
+      return;
+    }
+    next(err);
+  }
+}
+

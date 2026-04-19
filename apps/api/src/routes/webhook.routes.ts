@@ -11,5 +11,6 @@ const webhookLimiter = rateLimit({
 });
 
 router.post('/interswitch', webhookLimiter, webhookController.interswitchWebhook);
+router.post('/flutterwave', webhookLimiter, webhookController.flutterwaveWebhook);
 
 export default router;
