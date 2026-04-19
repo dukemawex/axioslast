@@ -1,201 +1,337 @@
 'use client';
 
+import axios from 'axios';
 import { useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
+import { AlertCircle, CheckCircle2, Clock } from 'lucide-react';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
+import { PINInput } from '@/components/ui/PINInput';
 import { api } from '@/lib/api';
-import { PINVerifyModal } from '@/components/PINVerifyModal';
-import { PILOT_COUNTRIES } from '@/lib/countries';
 import { useAuthStore } from '@/store/authStore';
 
-interface Bank {
-  code: string;
-  name: string;
-  countryCode: string;
-  currency: string;
-}
+type TransferCurrency = 'NGN' | 'UGX' | 'KES' | 'GHS' | 'ZAR';
 
-interface BanksResponse {
-  success: boolean;
-  status?: 'unsupported_corridor';
-  message?: string;
-  currency?: string;
-  countryCode?: string;
-  banks: Bank[];
-}
+type FlowStep = 1 | 2 | 3 | 4;
 
-interface Wallet {
+type Wallet = {
   id: string;
-  currency: string;
+  currency: TransferCurrency;
   balance: string;
-}
-
-const ACCOUNT_NUMBER_MIN_BY_COUNTRY: Record<string, number> = {
-  NG: 10,
-  UG: 8,
-  KE: 10,
-  GH: 10,
-  SA: 6,
 };
 
+type Bank = {
+  id: string;
+  code: string;
+  name: string;
+};
+
+type TransferPreview = {
+  previewId: string;
+  recipientName: string;
+  exchangeRate: string;
+  youSend: string;
+  theyReceive: string;
+  fee: string;
+  expiresIn: number;
+};
+
+const DESTINATIONS: Array<{ code: string; name: string; currency: TransferCurrency; flag: string }> = [
+  { code: 'NG', name: 'Nigeria', currency: 'NGN', flag: '🇳🇬' },
+  { code: 'KE', name: 'Kenya', currency: 'KES', flag: '🇰🇪' },
+  { code: 'GH', name: 'Ghana', currency: 'GHS', flag: '🇬🇭' },
+  { code: 'UG', name: 'Uganda', currency: 'UGX', flag: '🇺🇬' },
+  { code: 'ZA', name: 'South Africa', currency: 'ZAR', flag: '🇿🇦' },
+];
+
+const DECIMALS: Record<TransferCurrency, number> = {
+  NGN: 2,
+  KES: 2,
+  GHS: 2,
+  ZAR: 2,
+  UGX: 0,
+};
+
+function formatMoney(value: number | string, currency: TransferCurrency): string {
+  const amount = Number(value || 0);
+  return amount.toLocaleString('en-US', {
+    minimumFractionDigits: DECIMALS[currency],
+    maximumFractionDigits: DECIMALS[currency],
+  });
+}
+
+function mapTransferError(error: unknown, fallback: string): string {
+  if (!axios.isAxiosError(error)) {
+    return fallback;
+  }
+
+  if (!error.response) {
+    return 'Connection failed. Please check your internet.';
+  }
+
+  const body = (error.response.data || {}) as { error?: string; message?: string };
+  const code = (body.error || '').toUpperCase();
+  const message = body.message || fallback;
+
+  if (code === 'INSUFFICIENT_BALANCE') {
+    return 'Insufficient balance.';
+  }
+
+  if (code === 'PREVIEW_EXPIRED') {
+    return 'Rate expired. Please start again.';
+  }
+
+  if (code === 'TRANSFER_INITIATION_FAILED') {
+    return 'Transfer failed. Your balance has been reversed. Please try again.';
+  }
+
+  if (message.toLowerCase().includes('account')) {
+    return 'Account not found. Verify details.';
+  }
+
+  return message;
+}
+
+function pinErrorMessage(error: unknown): string {
+  const fallback = mapTransferError(error, 'Incorrect PIN. Please try again.');
+  const match = fallback.match(/(\d+)\s*attempt/i);
+  if (match?.[1]) {
+    return `Incorrect PIN. ${match[1]} attempts remaining.`;
+  }
+  return fallback;
+}
+
 export default function WithdrawPage() {
+  const router = useRouter();
   const { user } = useAuthStore();
+
+  const [step, setStep] = useState<FlowStep>(1);
+  const [country, setCountry] = useState<string>('NG');
   const [bankCode, setBankCode] = useState('');
   const [accountNumber, setAccountNumber] = useState('');
-  const [accountName, setAccountName] = useState('');
+  const [recipientName, setRecipientName] = useState('');
   const [amount, setAmount] = useState('1000');
-  const [sourceCurrency, setSourceCurrency] = useState('NGN');
-  const [destinationCountryCode, setDestinationCountryCode] = useState('NG');
-  const [narration, setNarration] = useState('');
-  const [recipientUsername, setRecipientUsername] = useState('');
-  const [mode, setMode] = useState<'bank' | 'axios'>('bank');
-  const [loading, setLoading] = useState(false);
-  const [message, setMessage] = useState('');
-  const [pinOpen, setPinOpen] = useState(false);
-  const [pending, setPending] = useState(false);
-  const [pinToken, setPinToken] = useState<string | null>(null);
-
-  const selectedDestinationCountry = useMemo(() => {
-    return PILOT_COUNTRIES.find((country) => country.code === destinationCountryCode) ?? PILOT_COUNTRIES[0];
-  }, [destinationCountryCode]);
-  const destinationCurrency = selectedDestinationCountry.currency;
-  const minAccountLength = ACCOUNT_NUMBER_MIN_BY_COUNTRY[selectedDestinationCountry.code] ?? 10;
-
-  const { data: banksResponse, isLoading: banksLoading } = useQuery({
-    queryKey: ['banks', sourceCurrency, destinationCountryCode],
-    queryFn: () =>
-      api.wallets
-        .getBanks({ currency: destinationCurrency, countryCode: destinationCountryCode })
-        .then((r) => r.data as BanksResponse),
-    enabled: Boolean(destinationCountryCode),
-  });
-
-  const banks = banksResponse?.banks || [];
-  const corridorUnsupported = banksResponse?.success === false;
+  const [narration, setNarration] = useState('Wallet withdrawal');
+  const [sourceCurrency, setSourceCurrency] = useState<TransferCurrency>('NGN');
+  const [verifyLoading, setVerifyLoading] = useState(false);
+  const [verifyError, setVerifyError] = useState('');
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState('');
+  const [preview, setPreview] = useState<TransferPreview | null>(null);
+  const [secondsLeft, setSecondsLeft] = useState(60);
+  const [transactionPin, setTransactionPin] = useState('');
+  const [confirmLoading, setConfirmLoading] = useState(false);
+  const [confirmError, setConfirmError] = useState('');
+  const [successTransferId, setSuccessTransferId] = useState('');
 
   const { data: wallets } = useQuery({
     queryKey: ['wallets'],
-    queryFn: () => api.wallets.getAll().then((r) => r.data as Wallet[]),
+    queryFn: () => api.wallets.getAll().then((response) => response.data as Wallet[]),
   });
 
-  const walletCurrencies = useMemo(() => {
-    const unique = Array.from(new Set((wallets || []).map((w) => w.currency)));
-    return unique.filter((curr) => PILOT_COUNTRIES.some((country) => country.currency === curr));
-  }, [wallets]);
+  const destination = useMemo(
+    () => DESTINATIONS.find((item) => item.code === country) ?? DESTINATIONS[0],
+    [country]
+  );
+
+  const selectedAmount = Number(amount || 0);
+
+  const currentWallet = useMemo(
+    () => (wallets || []).find((wallet) => wallet.currency === sourceCurrency),
+    [wallets, sourceCurrency]
+  );
+
+  const bankQuery = useQuery({
+    queryKey: ['transfer-banks', country],
+    queryFn: async () => {
+      const response = await api.transfers.fetchBanks(country);
+      const data = response.data as unknown;
+      if (Array.isArray(data)) {
+        return data as Bank[];
+      }
+      if (data && typeof data === 'object' && Array.isArray((data as { banks?: Bank[] }).banks)) {
+        return (data as { banks: Bank[] }).banks;
+      }
+      return [] as Bank[];
+    },
+    enabled: Boolean(country),
+  });
+
+  const selectedBankName = useMemo(
+    () => bankQuery.data?.find((bank) => bank.code === bankCode)?.name || '',
+    [bankQuery.data, bankCode]
+  );
 
   useEffect(() => {
-    if (!walletCurrencies.length) return;
-    if (walletCurrencies.includes(sourceCurrency)) return;
-
-    const preferredCurrency = PILOT_COUNTRIES.find((country) => country.code === user?.nationality)?.currency;
-    if (preferredCurrency && walletCurrencies.includes(preferredCurrency)) {
-      setSourceCurrency(preferredCurrency);
+    const walletCurrencies = (wallets || []).map((wallet) => wallet.currency);
+    if (!walletCurrencies.length) {
       return;
     }
 
-    setSourceCurrency(walletCurrencies[0]);
-  }, [walletCurrencies, sourceCurrency, user?.nationality]);
+    const preferredByNationality =
+      user?.nationality === 'ZA'
+        ? 'ZAR'
+        : DESTINATIONS.find((item) => item.code === user?.nationality)?.currency;
 
-  useEffect(() => {
-    const preferredCountry = PILOT_COUNTRIES.find((entry) => entry.currency === sourceCurrency)?.code;
-    if (preferredCountry && destinationCountryCode !== preferredCountry) {
-      setDestinationCountryCode(preferredCountry);
-      setBankCode('');
-      setAccountNumber('');
-      setAccountName('');
+    if (preferredByNationality && walletCurrencies.includes(preferredByNationality as TransferCurrency)) {
+      setSourceCurrency(preferredByNationality as TransferCurrency);
+      return;
     }
-  }, [sourceCurrency, destinationCountryCode]);
 
-  const selectedBalance = useMemo(() => {
-    const wallet = (wallets || []).find((w) => w.currency === sourceCurrency);
-    return wallet ? Number(wallet.balance) : 0;
-  }, [wallets, sourceCurrency]);
-
-  useEffect(() => {
-    setAccountName('');
-    if (mode !== 'bank') return;
-    if (accountNumber.length < minAccountLength || !bankCode) return;
-    api.wallets
-      .verifyBankAccount({
-        bankCode,
-        accountNumber,
-        currency: destinationCurrency,
-        countryCode: destinationCountryCode,
-      })
-      .then((r) => setAccountName(r.data?.accountName || ''))
-      .catch(() => setAccountName(''));
-  }, [accountNumber, bankCode, destinationCurrency, destinationCountryCode, mode, minAccountLength]);
+    if (!walletCurrencies.includes(sourceCurrency)) {
+      setSourceCurrency(walletCurrencies[0]);
+    }
+  }, [wallets, sourceCurrency, user?.nationality]);
 
   useEffect(() => {
-    if (!pinToken || !pending) return;
-    setLoading(true);
-    setMessage('');
+    if (step !== 3 || !preview) {
+      return;
+    }
 
-    const request =
-      mode === 'bank'
-        ? api.wallets.sendTransfer(
-            {
-              bankCode,
-              accountNumber,
-              accountName,
-              amount: Number(amount),
-              narration: narration || undefined,
-              senderCurrency: sourceCurrency,
-              currency: destinationCurrency,
-              countryCode: destinationCountryCode,
-            },
-            pinToken
-          )
-        : api.wallets.transferToAxiosUsername(
-              {
-                recipientUsername,
-                amount: Number(amount),
-                narration: narration || undefined,
-                senderCurrency: sourceCurrency,
-              },
-              pinToken
-            );
+    setSecondsLeft(preview.expiresIn);
 
-    request
-      .then((r) =>
-        setMessage(
-          r.data?.status === 'SUCCESS'
-            ? mode === 'bank'
-              ? `Withdrawal successful (${sourceCurrency} -> ${destinationCurrency})`
-              : `Transfer successful (${sourceCurrency})`
-            : mode === 'bank'
-              ? 'Withdrawal failed'
-              : 'Transfer failed'
-        )
-      )
-      .catch((err: unknown) => {
-        const e = err as { response?: { data?: { message?: string } }; message?: string };
-        setMessage(e?.response?.data?.message || e?.message || 'Withdrawal failed.');
-      })
-      .finally(() => {
-        setLoading(false);
-        setPending(false);
-        setPinToken(null);
+    const intervalId = window.setInterval(() => {
+      setSecondsLeft((current) => {
+        if (current <= 1) {
+          window.clearInterval(intervalId);
+          setPreview(null);
+          setTransactionPin('');
+          setStep(2);
+          setPreviewError('Rate expired. Please start again.');
+          return 0;
+        }
+        return current - 1;
       });
-  }, [
-    pinToken,
-    pending,
-    bankCode,
-    accountNumber,
-    accountName,
-    amount,
-    narration,
-    mode,
-    recipientUsername,
-    sourceCurrency,
-    destinationCurrency,
-    destinationCountryCode,
-  ]);
+    }, 1000);
 
-  function requestWithdraw() {
-    setPending(true);
-    setPinOpen(true);
+    return () => window.clearInterval(intervalId);
+  }, [step, preview]);
+
+  async function verifyAccount(): Promise<void> {
+    if (!bankCode || accountNumber.trim().length < 6) {
+      setVerifyError('Enter your bank and account number first.');
+      return;
+    }
+
+    setVerifyLoading(true);
+    setVerifyError('');
+    setRecipientName('');
+
+    try {
+      const response = await api.transfers.resolveAccount({
+        accountNumber: accountNumber.trim(),
+        bankCode,
+        country,
+      });
+
+      const payload = response.data as { recipientName?: string; accountName?: string };
+      const resolvedName = payload.recipientName || payload.accountName;
+      if (!resolvedName) {
+        setVerifyError('Could not verify account. Check the number and try again.');
+        return;
+      }
+
+      setRecipientName(resolvedName);
+      setStep(2);
+    } catch (error) {
+      setVerifyError(mapTransferError(error, 'Could not verify account. Check the number and try again.'));
+    } finally {
+      setVerifyLoading(false);
+    }
+  }
+
+  async function lockRateAndContinue(): Promise<void> {
+    if (!recipientName) {
+      setPreviewError('Verify account before continuing.');
+      return;
+    }
+
+    if (!selectedAmount || selectedAmount <= 0) {
+      setPreviewError(`Enter an amount greater than 0 ${sourceCurrency}.`);
+      return;
+    }
+
+    setPreviewLoading(true);
+    setPreviewError('');
+    setConfirmError('');
+
+    try {
+      const response = await api.transfers.initiateTransfer({
+        amount: selectedAmount,
+        sourceCurrency,
+        destinationCurrency: destination.currency,
+        accountNumber: accountNumber.trim(),
+        bankCode,
+        bankName: selectedBankName || undefined,
+        country,
+        narration: narration.trim() || undefined,
+      });
+
+      setPreview(response.data as TransferPreview);
+      setTransactionPin('');
+      setStep(3);
+    } catch (error) {
+      const message = mapTransferError(error, 'Unable to create transfer preview.');
+      if (message.toLowerCase().includes('insufficient')) {
+        setPreviewError(`Insufficient ${sourceCurrency} balance.`);
+        return;
+      }
+      setPreviewError(message);
+    } finally {
+      setPreviewLoading(false);
+    }
+  }
+
+  async function confirmTransfer(): Promise<void> {
+    if (!preview) {
+      setConfirmError('Rate expired. Please start again.');
+      setStep(2);
+      return;
+    }
+
+    if (transactionPin.length < 4 || transactionPin.length > 6) {
+      setConfirmError('Enter a valid PIN.');
+      return;
+    }
+
+    setConfirmLoading(true);
+    setConfirmError('');
+
+    try {
+      const response = await api.transfers.confirmTransfer(preview.previewId, transactionPin);
+      const payload = response.data as { transferId?: string; status?: string; message?: string };
+      setSuccessTransferId(payload.transferId || preview.previewId);
+      setStep(4);
+    } catch (error) {
+      const message = pinErrorMessage(error);
+      if (message.toLowerCase().includes('rate expired')) {
+        setPreview(null);
+        setStep(2);
+      }
+      if (message.toLowerCase().includes('insufficient')) {
+        setConfirmError(`Insufficient ${sourceCurrency} balance.`);
+        return;
+      }
+      setConfirmError(message);
+    } finally {
+      setConfirmLoading(false);
+    }
+  }
+
+  function resetFlow(): void {
+    setStep(1);
+    setBankCode('');
+    setAccountNumber('');
+    setRecipientName('');
+    setAmount('1000');
+    setNarration('Wallet withdrawal');
+    setVerifyError('');
+    setPreviewError('');
+    setConfirmError('');
+    setPreview(null);
+    setTransactionPin('');
+    setSuccessTransferId('');
   }
 
   return (
@@ -204,172 +340,231 @@ export default function WithdrawPage() {
         <p className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold uppercase tracking-[0.2em] text-emerald-700">
           Transfer Hub
         </p>
-        <h1 className="mt-3 font-display text-[clamp(1.5rem,4vw,2.5rem)] font-bold text-text-primary">Withdraw & Transfer</h1>
+        <h1 className="mt-3 font-display text-[clamp(1.5rem,4vw,2.5rem)] font-bold text-text-primary">Withdraw to Bank</h1>
         <p className="mt-2 text-sm text-text-secondary">
-          Send funds internally to Axios Pay usernames or withdraw from wallet balance to a verified local bank account.
+          Complete destination setup, lock your exchange rate, and confirm transfer with your transaction PIN.
         </p>
       </div>
 
       <Card className="space-y-5 border-slate-200/80 bg-white/90 shadow-[0_20px_60px_rgba(15,23,42,0.08)] backdrop-blur">
-        <div className="flex gap-2 rounded-btn border border-border bg-subtle p-1">
-          <button
-            type="button"
-            onClick={() => setMode('bank')}
-            className={`rounded-btn px-3 py-2 text-sm font-medium transition ${mode === 'bank' ? 'bg-white text-slate-900 shadow-sm' : 'text-text-secondary hover:text-text-primary'}`}
-          >
-            Wallet to Bank
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('axios')}
-            className={`rounded-btn px-3 py-2 text-sm font-medium transition ${mode === 'axios' ? 'bg-white text-slate-900 shadow-sm' : 'text-text-secondary hover:text-text-primary'}`}
-          >
-            Axios Username
-          </button>
+        <div className="grid grid-cols-4 gap-2 text-xs">
+          {[1, 2, 3, 4].map((item) => (
+            <div
+              key={item}
+              className={`rounded-btn border px-2 py-2 text-center font-medium ${
+                step >= item ? 'border-brand-amber bg-brand-bg text-text-primary' : 'border-border text-text-muted'
+              }`}
+            >
+              Step {item}
+            </div>
+          ))}
         </div>
 
-        <div className="space-y-1">
-          <label className="text-sm font-medium text-text-primary">Source Wallet Currency</label>
-          <select
-            value={sourceCurrency}
-            onChange={(e) => setSourceCurrency(e.target.value)}
-            className="w-full px-3 py-2.5 rounded-btn border border-border text-text-primary bg-surface focus:outline-none focus:ring-2 focus:ring-brand-amber"
-          >
-            {walletCurrencies.map((walletCurrency) => {
-              const country = PILOT_COUNTRIES.find((entry) => entry.currency === walletCurrency);
-              return (
-                <option key={walletCurrency} value={walletCurrency}>
-                  {country?.flag || '🌍'} {walletCurrency} - {country?.name || 'Wallet'}
-                </option>
-              );
-            })}
-          </select>
-        </div>
+        {step === 1 && (
+          <div className="space-y-4">
+            <h2 className="text-lg font-semibold text-text-primary">Step 1 - Destination Setup</h2>
 
-        <p className="text-sm text-text-secondary">
-          Available {sourceCurrency} balance: {selectedBalance.toFixed(sourceCurrency === 'UGX' ? 0 : 2)}
-        </p>
-
-        {mode === 'bank' ? (
-          <>
             <div className="space-y-1">
-              <label className="text-sm font-medium text-text-primary">Payout Corridor</label>
-              <div className="w-full px-3 py-2.5 rounded-btn border border-border text-text-primary bg-subtle">
-                {selectedDestinationCountry.flag} {selectedDestinationCountry.name} ({destinationCurrency})
-              </div>
-              <p className="text-xs text-text-muted">Banks are filtered to this wallet currency corridor only.</p>
+              <label className="text-sm font-medium text-text-primary">Destination Country</label>
+              <select
+                value={country}
+                onChange={(event) => {
+                  setCountry(event.target.value);
+                  setBankCode('');
+                  setAccountNumber('');
+                  setRecipientName('');
+                  setVerifyError('');
+                }}
+                className="w-full rounded-btn border border-border bg-surface px-3 py-2.5 text-text-primary focus:outline-none focus:ring-2 focus:ring-brand-amber"
+              >
+                {DESTINATIONS.map((item) => (
+                  <option key={item.code} value={item.code}>
+                    {item.flag} {item.name} ({item.code})
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="space-y-1">
               <label className="text-sm font-medium text-text-primary">Bank</label>
               <select
                 value={bankCode}
-                onChange={(e) => setBankCode(e.target.value)}
-                className="w-full px-3 py-2.5 rounded-btn border border-border text-text-primary bg-surface focus:outline-none focus:ring-2 focus:ring-brand-amber"
+                onChange={(event) => setBankCode(event.target.value)}
+                className="w-full rounded-btn border border-border bg-surface px-3 py-2.5 text-text-primary focus:outline-none focus:ring-2 focus:ring-brand-amber"
               >
                 <option value="">Select bank</option>
-                {banks.map((bank) => (
-                  <option key={bank.code} value={bank.code}>
-                    {bank.name}
+                {(bankQuery.data || []).map((bank) => (
+                  <option key={bank.id} value={bank.code}>
+                    {bank.name} ({bank.code})
                   </option>
                 ))}
               </select>
-              {banksLoading && <p className="text-xs text-text-muted">Loading banks…</p>}
-              {corridorUnsupported && (
-                <p className="text-xs text-amber-700">
-                  {banksResponse?.message || `Bank payouts are not yet configured for ${sourceCurrency}.`}
-                </p>
-              )}
+              {bankQuery.isLoading && <p className="text-xs text-text-muted">Loading banks...</p>}
             </div>
 
             <div className="space-y-1">
               <label className="text-sm font-medium text-text-primary">Account Number</label>
               <input
                 value={accountNumber}
-                onChange={(e) => setAccountNumber(e.target.value.replace(/\D/g, '').slice(0, 18))}
-                className="w-full px-3 py-2.5 rounded-btn border border-border text-text-primary bg-surface focus:outline-none focus:ring-2 focus:ring-brand-amber"
-                placeholder={`Enter account number (${minAccountLength} - 18 digits)`}
+                onChange={(event) => setAccountNumber(event.target.value.replace(/\D/g, '').slice(0, 18))}
+                placeholder="Enter account number"
+                className="w-full rounded-btn border border-border bg-surface px-3 py-2.5 text-text-primary focus:outline-none focus:ring-2 focus:ring-brand-amber"
+              />
+            </div>
+
+            <Button onClick={verifyAccount} loading={verifyLoading} disabled={verifyLoading || !bankCode || accountNumber.length < 6} className="w-full">
+              Verify Account
+            </Button>
+
+            {recipientName && (
+              <div className="rounded-btn border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+                Recipient confirmed: {recipientName}
+              </div>
+            )}
+
+            {verifyError && (
+              <div className="rounded-btn border border-red-200 bg-red-50 px-3 py-2 text-sm text-error">
+                {verifyError}
+              </div>
+            )}
+          </div>
+        )}
+
+        {step === 2 && (
+          <div className="space-y-4">
+            <h2 className="text-lg font-semibold text-text-primary">Step 2 - Transfer Details</h2>
+
+            <div className="rounded-btn border border-border bg-subtle px-3 py-2 text-sm text-text-secondary">
+              Recipient: <span className="font-semibold text-text-primary">{recipientName || 'Not verified'}</span>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-sm font-medium text-text-primary">Amount to Send ({sourceCurrency})</label>
+              <input
+                type="number"
+                min="1"
+                value={amount}
+                onChange={(event) => setAmount(event.target.value)}
+                className="w-full rounded-btn border border-border bg-surface px-3 py-2.5 text-text-primary focus:outline-none focus:ring-2 focus:ring-brand-amber"
               />
             </div>
 
             <div className="space-y-1">
-              <label className="text-sm font-medium text-text-primary">Account Name</label>
+              <label className="text-sm font-medium text-text-primary">Narration</label>
               <input
-                value={accountName}
-                readOnly
-                className="w-full px-3 py-2.5 rounded-btn border border-border text-text-primary bg-subtle focus:outline-none"
-                placeholder="Resolved account name"
+                value={narration}
+                onChange={(event) => setNarration(event.target.value)}
+                className="w-full rounded-btn border border-border bg-surface px-3 py-2.5 text-text-primary focus:outline-none focus:ring-2 focus:ring-brand-amber"
               />
             </div>
-          </>
-        ) : (
-          <div className="space-y-1">
-            <label className="text-sm font-medium text-text-primary">Recipient Axios Pay Username</label>
-            <input
-              value={recipientUsername}
-              onChange={(e) => setRecipientUsername(e.target.value.trim().replace(/^@+/, '').toLowerCase())}
-              className="w-full px-3 py-2.5 rounded-btn border border-border text-text-primary bg-surface focus:outline-none focus:ring-2 focus:ring-brand-amber"
-              placeholder="e.g. duke123"
-            />
-            <p className="text-xs text-text-muted">Use the recipient&apos;s Axios Pay username.</p>
+
+            <div className="rounded-btn border border-border bg-page p-4 text-sm">
+              <p className="text-text-secondary">You send: <span className="font-semibold text-text-primary">{formatMoney(selectedAmount, sourceCurrency)} {sourceCurrency}</span></p>
+              <p className="mt-1 text-text-secondary">Exchange rate: <span className="font-semibold text-text-primary">Locked on continue</span></p>
+              <p className="mt-1 text-text-secondary">They receive: <span className="font-semibold text-text-primary">Preview on continue ({destination.currency})</span></p>
+              <p className="mt-1 text-text-secondary">Transfer fee: <span className="font-semibold text-text-primary">Calculated on continue</span></p>
+              <p className="mt-1 text-text-secondary">Estimated arrival: <span className="font-semibold text-text-primary">Instant - 24 hours</span></p>
+            </div>
+
+            <div className="rounded-btn border border-border bg-subtle px-3 py-2 text-sm text-text-secondary">
+              Source wallet: <span className="font-semibold text-text-primary">{sourceCurrency}</span>
+              <br />
+              Available balance: <span className="font-semibold text-text-primary">{formatMoney(currentWallet?.balance || 0, sourceCurrency)} {sourceCurrency}</span>
+            </div>
+
+            {previewError && (
+              <div className="rounded-btn border border-red-200 bg-red-50 px-3 py-2 text-sm text-error">
+                {previewError}
+              </div>
+            )}
+
+            <div className="flex gap-2">
+              <Button variant="ghost" onClick={() => setStep(1)} disabled={previewLoading} className="w-1/3">
+                Back
+              </Button>
+              <Button onClick={lockRateAndContinue} loading={previewLoading} disabled={previewLoading || !recipientName} className="w-2/3">
+                Continue
+              </Button>
+            </div>
           </div>
         )}
 
-        {mode === 'bank' && (
-          <div className="rounded-btn border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-            Withdrawals are processed only through wallet-to-bank corridors configured for your selected wallet currency.
+        {step === 3 && preview && (
+          <div className="space-y-4">
+            <h2 className="text-lg font-semibold text-text-primary">Step 3 - Confirm with PIN</h2>
+
+            <div className="rounded-btn border border-border bg-page p-4 text-sm">
+              <p className="text-text-secondary">Recipient: <span className="font-semibold text-text-primary">{preview.recipientName}</span></p>
+              <p className="mt-1 text-text-secondary">Bank: <span className="font-semibold text-text-primary">{selectedBankName || bankCode}</span></p>
+              <p className="mt-1 text-text-secondary">You send: <span className="font-semibold text-text-primary">{formatMoney(preview.youSend, sourceCurrency)} {sourceCurrency}</span></p>
+              <p className="mt-1 text-text-secondary">Rate: <span className="font-semibold text-text-primary">1 {sourceCurrency} = {preview.exchangeRate} {destination.currency}</span></p>
+              <p className="mt-1 text-text-secondary">Fee: <span className="font-semibold text-text-primary">{formatMoney(preview.fee, sourceCurrency)} {sourceCurrency}</span></p>
+              <p className="mt-1 text-text-secondary">They receive: <span className="font-semibold text-text-primary">{formatMoney(preview.theyReceive, destination.currency)} {destination.currency}</span></p>
+            </div>
+
+            <div className="flex items-center gap-2 rounded-btn border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+              <Clock className="h-4 w-4" />
+              Rate locked for 60 seconds: {secondsLeft}s
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-sm font-medium text-text-primary">Transaction PIN (4-6 digits)</label>
+              <PINInput value={transactionPin} onChange={setTransactionPin} length={4} />
+            </div>
+
+            {confirmError && (
+              <div className="rounded-btn border border-red-200 bg-red-50 px-3 py-2 text-sm text-error">
+                {confirmError}
+              </div>
+            )}
+
+            <div className="flex gap-2">
+              <Button variant="ghost" onClick={() => setStep(2)} disabled={confirmLoading} className="w-1/3">
+                Back
+              </Button>
+              <Button onClick={confirmTransfer} loading={confirmLoading} disabled={confirmLoading || transactionPin.length < 4} className="w-2/3">
+                {confirmLoading ? 'Sending...' : 'Confirm Transfer'}
+              </Button>
+            </div>
           </div>
         )}
 
-        <div className="space-y-1">
-          <label className="text-sm font-medium text-text-primary">Amount ({sourceCurrency})</label>
-          <input
-            type="number"
-            min={1000}
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            className="w-full px-3 py-2.5 rounded-btn border border-border text-text-primary bg-surface focus:outline-none focus:ring-2 focus:ring-brand-amber"
-          />
-        </div>
+        {step === 4 && (
+          <div className="space-y-5 text-center">
+            <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-emerald-100">
+              <CheckCircle2 className="h-12 w-12 animate-pulse text-emerald-600" />
+            </div>
 
-        <div className="space-y-1">
-          <label className="text-sm font-medium text-text-primary">Narration (optional)</label>
-          <input
-            value={narration}
-            onChange={(e) => setNarration(e.target.value)}
-            className="w-full px-3 py-2.5 rounded-btn border border-border text-text-primary bg-surface focus:outline-none focus:ring-2 focus:ring-brand-amber"
-          />
-        </div>
+            <div>
+              <h2 className="text-2xl font-semibold text-text-primary">Transfer Submitted</h2>
+              <p className="mt-2 text-sm text-text-secondary">Your transfer is now processing.</p>
+            </div>
 
-        <Button
-          onClick={requestWithdraw}
-          loading={loading}
-          disabled={
-            mode === 'bank'
-              ? (corridorUnsupported || !bankCode || accountNumber.length < minAccountLength || !accountName || Number(amount) < 1000)
-              : (!recipientUsername || Number(amount) < 100)
-          }
-          className="w-full"
-        >
-          {mode === 'bank' ? 'Withdraw to Bank (Wallet)' : 'Transfer to Axios Username'}
-        </Button>
+            <div className="rounded-btn border border-border bg-page p-4 text-left text-sm">
+              <p className="text-text-secondary">Amount: <span className="font-semibold text-text-primary">{formatMoney(preview?.youSend || amount, sourceCurrency)} {sourceCurrency}</span></p>
+              <p className="mt-1 text-text-secondary">Recipient: <span className="font-semibold text-text-primary">{preview?.recipientName || recipientName}</span></p>
+              <p className="mt-1 text-text-secondary">Bank: <span className="font-semibold text-text-primary">{selectedBankName || bankCode}</span></p>
+              <p className="mt-1 text-text-secondary">Reference: <span className="font-semibold text-text-primary">{successTransferId || 'Pending reference'}</span></p>
+            </div>
 
-        {message && <div className="p-3 bg-brand-bg rounded-btn text-sm text-text-primary">{message}</div>}
+            <div className="flex gap-2">
+              <Button variant="ghost" onClick={resetFlow} className="w-1/2">
+                Transfer Again
+              </Button>
+              <Button onClick={() => router.push('/dashboard')} className="w-1/2">
+                Go to Dashboard
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {(bankQuery.isError || (!preview && step === 3)) && (
+          <div className="flex items-center gap-2 rounded-btn border border-red-200 bg-red-50 px-3 py-2 text-sm text-error">
+            <AlertCircle className="h-4 w-4" />
+            {bankQuery.isError ? 'Connection failed. Please check your internet.' : 'Rate expired. Please start again.'}
+          </div>
+        )}
       </Card>
-
-      <PINVerifyModal
-        open={pinOpen}
-        onClose={() => {
-          if (!loading) {
-            setPinOpen(false);
-            setPending(false);
-          }
-        }}
-        onVerified={(token) => {
-          setPinToken(token);
-          setPinOpen(false);
-        }}
-      />
     </div>
   );
 }

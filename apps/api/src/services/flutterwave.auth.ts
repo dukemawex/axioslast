@@ -3,7 +3,7 @@ import { redis } from '../config/redis';
 import { env } from '../config/env';
 
 const TOKEN_CACHE_KEY = 'flutterwave:access_token';
-const TOKEN_ENDPOINT = 'https://auth.flutterwave.com/v1/token';
+const TOKEN_ENDPOINT = env.FLUTTERWAVE_AUTH_URL;
 
 interface FlutterwaveTokenResponse {
   access_token: string;

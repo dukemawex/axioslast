@@ -137,6 +137,8 @@ app.use('/api/v1/webhooks', express.raw({ type: 'application/json' }), (req: Req
   next();
 });
 
+app.post('/webhooks/flutterwave', express.raw({ type: 'application/json' }), flutterwaveWebhook);
+
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
@@ -147,8 +149,6 @@ app.get('/health', (_req: Request, res: Response) => {
 app.get('/', (_req: Request, res: Response) => {
   res.json({ service: 'Axios Pay API', status: 'running', endpoints: ['/health', '/api/v1/*'] });
 });
-
-app.post('/webhooks/flutterwave', express.json(), flutterwaveWebhook);
 
 app.use('/api/v1', apiRoutes);
 app.use('/api/funding', fundingRoutes);

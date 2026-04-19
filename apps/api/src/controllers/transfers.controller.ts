@@ -15,8 +15,15 @@ const initiateTransferSchema = z.object({
   destinationCurrency: z.enum(['NGN', 'UGX', 'KES', 'GHS', 'ZAR']),
   accountNumber: z.string().trim().regex(/^\d{6,18}$/),
   bankCode: z.string().trim().min(1),
+  bankName: z.string().trim().min(1).max(120).optional(),
   country: z.string().trim().regex(/^[a-zA-Z]{2}$/).transform((value) => value.toUpperCase()),
   narration: z.string().trim().min(1).max(200).optional(),
+});
+
+const resolveTransferAccountSchema = z.object({
+  accountNumber: z.string().trim().regex(/^\d{6,18}$/),
+  bankCode: z.string().trim().min(1),
+  country: z.string().trim().regex(/^[a-zA-Z]{2}$/).transform((value) => value.toUpperCase()),
 });
 
 const confirmTransferSchema = z.object({
@@ -32,6 +39,7 @@ interface TransferPreview {
   destinationCurrency: string;
   accountNumber: string;
   bankCode: string;
+  bankName?: string;
   country: string;
   narration: string;
   recipientName: string;
@@ -66,6 +74,25 @@ export async function getBanks(req: AuthRequest, res: Response, next: NextFuncti
 
 export async function initiateTransfer(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
+    const body = req.body as Record<string, unknown>;
+    const resolveOnly =
+      body &&
+      body.amount === undefined &&
+      body.sourceCurrency === undefined &&
+      body.destinationCurrency === undefined;
+
+    if (resolveOnly) {
+      const resolveData = resolveTransferAccountSchema.parse(req.body);
+      const recipient = await flutterwave.resolveAccount(
+        resolveData.accountNumber,
+        resolveData.bankCode,
+        resolveData.country
+      );
+
+      res.json({ recipientName: recipient.accountName });
+      return;
+    }
+
     const userId = req.userId!;
     const data = initiateTransferSchema.parse(req.body);
     const amount = new Decimal(data.amount);
@@ -107,6 +134,7 @@ export async function initiateTransfer(req: AuthRequest, res: Response, next: Ne
       destinationCurrency: data.destinationCurrency,
       accountNumber: data.accountNumber,
       bankCode: data.bankCode,
+      bankName: data.bankName,
       country: data.country,
       narration: data.narration || 'Wallet withdrawal',
       recipientName: recipient.accountName,
@@ -206,6 +234,7 @@ export async function confirmTransfer(req: AuthRequest, res: Response, next: Nex
           feeCharged: new Decimal(preview.fee),
           metadata: {
             bankCode: preview.bankCode,
+            bankName: preview.bankName,
             accountNumber: preview.accountNumber,
             country: preview.country,
             previewId: preview.previewId,
@@ -274,6 +303,7 @@ export async function confirmTransfer(req: AuthRequest, res: Response, next: Nex
             metadata: {
               previewId: preview.previewId,
               bankCode: preview.bankCode,
+              bankName: preview.bankName,
               accountNumber: preview.accountNumber,
             },
           },

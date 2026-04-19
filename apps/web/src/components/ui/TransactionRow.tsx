@@ -6,6 +6,7 @@ const TYPE_ICONS = {
   DEPOSIT: <ArrowDownLeft className="w-4 h-4 text-success" />,
   SWAP: <RefreshCw className="w-4 h-4 text-brand-amber" />,
   WITHDRAWAL: <ArrowUpRight className="w-4 h-4 text-error" />,
+  TRANSFER: <ArrowUpRight className="w-4 h-4 text-error" />,
 };
 
 interface Transaction {
@@ -17,6 +18,11 @@ interface Transaction {
   fromAmount: string | number;
   toAmount: string | number;
   narration?: string;
+  resolvedAcctName?: string | null;
+  metadata?: {
+    bankName?: string;
+    bankCode?: string;
+  } | null;
   createdAt: string;
   onRequestRefund?: () => void;
   canRefund?: boolean;
@@ -24,7 +30,18 @@ interface Transaction {
 
 export function TransactionRow({ tx }: { tx: Transaction }) {
   const fmt = (n: string | number) => new Intl.NumberFormat('en-US', { minimumFractionDigits: 2 }).format(Number(n));
-  const date = new Date(tx.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  const timestamp = new Date(tx.createdAt).toLocaleString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+  const isOutboundTransfer = tx.type === 'WITHDRAWAL' || tx.type === 'TRANSFER';
+  const subtitle =
+    isOutboundTransfer
+      ? [tx.resolvedAcctName, tx.metadata?.bankName || tx.metadata?.bankCode].filter(Boolean).join(' • ')
+      : tx.narration;
 
   return (
     <div className="border border-border rounded-btn p-3 sm:border-0 sm:rounded-none sm:p-0 sm:flex sm:items-center sm:gap-4 sm:py-3 sm:border-b sm:last:border-0">
@@ -34,7 +51,8 @@ export function TransactionRow({ tx }: { tx: Transaction }) {
         </div>
         <div className="flex-1 min-w-0">
           <p className="text-sm font-medium text-text-primary truncate">{tx.narration || tx.type}</p>
-          <p className="text-xs text-text-muted">{date}</p>
+          <p className="text-xs text-text-muted">{subtitle || tx.type}</p>
+          <p className="text-xs text-text-muted">{timestamp}</p>
         </div>
         <div className="sm:hidden">
           <Badge status={tx.status} />

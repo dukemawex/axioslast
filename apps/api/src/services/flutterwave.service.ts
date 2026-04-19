@@ -1,7 +1,8 @@
 import axios, { AxiosError, AxiosRequestConfig, Method } from 'axios';
 import { clearAccessToken, getAuthHeaders } from './flutterwave.auth';
+import { env } from '../config/env';
 
-const FLUTTERWAVE_BASE_URL = 'https://api.flutterwave.com/v4';
+const FLUTTERWAVE_BASE_URL = env.FLUTTERWAVE_BASE_URL;
 
 interface FlutterwaveResponse<T> {
   status: string;

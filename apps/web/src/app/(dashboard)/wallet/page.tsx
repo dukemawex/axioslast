@@ -7,7 +7,7 @@ import { TransactionRow } from '@/components/ui/TransactionRow';
 import { Spinner } from '@/components/ui/Spinner';
 import { Button } from '@/components/ui/Button';
 
-const TABS = ['ALL', 'DEPOSITS', 'SWAPS'] as const;
+const TABS = ['ALL', 'DEPOSITS', 'SWAPS', 'WITHDRAWALS'] as const;
 type Tab = typeof TABS[number];
 
 interface Wallet {
@@ -46,7 +46,12 @@ export default function WalletPage() {
     queryFn: () => api.wallets.getAll().then(r => r.data),
   });
 
-  const typeMap: Record<Tab, string | undefined> = { ALL: undefined, DEPOSITS: 'DEPOSIT', SWAPS: 'SWAP' };
+  const typeMap: Record<Tab, string | undefined> = {
+    ALL: undefined,
+    DEPOSITS: 'DEPOSIT',
+    SWAPS: 'SWAP',
+    WITHDRAWALS: 'WITHDRAWAL',
+  };
 
   const { data: txData, isLoading: txLoading } = useQuery({
     queryKey: ['transactions', tab, page],

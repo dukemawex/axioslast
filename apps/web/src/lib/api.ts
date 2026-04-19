@@ -245,12 +245,18 @@ export const api = {
   },
   transfers: {
     fetchBanks: (country: string) => apiClient.get('/transfers/banks', { params: { country } }),
+    resolveAccount: (data: {
+      accountNumber: string;
+      bankCode: string;
+      country: string;
+    }) => apiClient.post('/transfers/initiate', data),
     initiateTransfer: (data: {
       amount: number;
       sourceCurrency: 'NGN' | 'UGX' | 'KES' | 'GHS' | 'ZAR';
       destinationCurrency: 'NGN' | 'UGX' | 'KES' | 'GHS' | 'ZAR';
       accountNumber: string;
       bankCode: string;
+      bankName?: string;
       country: string;
       narration?: string;
     }) => apiClient.post('/transfers/initiate', data),

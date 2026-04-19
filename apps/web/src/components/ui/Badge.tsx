@@ -3,6 +3,7 @@ const statusClasses: Record<string, string> = {
   PENDING: 'bg-amber-100 text-brand-amber',
   FAILED: 'bg-red-100 text-error',
   PROCESSING: 'bg-blue-100 text-blue-700',
+  SETTLED: 'bg-emerald-100 text-emerald-700',
   REVERSED: 'bg-gray-100 text-text-muted',
 };
 
