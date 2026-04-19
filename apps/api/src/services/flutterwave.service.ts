@@ -1,8 +1,7 @@
 import axios, { AxiosError, AxiosRequestConfig, Method } from 'axios';
-import { clearAccessToken, getAuthHeaders } from './flutterwave.auth';
-import { env } from '../config/env';
+import { getAuthHeaders } from './flutterwave.auth';
 
-const FLUTTERWAVE_BASE_URL = env.FLUTTERWAVE_BASE_URL;
+const FLUTTERWAVE_BASE_URL = process.env.FLUTTERWAVE_BASE_URL || 'https://api.flutterwave.com/v3';
 
 interface FlutterwaveResponse<T> {
   status: string;
@@ -42,10 +41,9 @@ function wait(ms: number): Promise<void> {
 
 async function requestWithRetry<T>(context: string, config: AxiosRequestConfig): Promise<T> {
   let serverRetries = 0;
-  let unauthorizedRetried = false;
 
   while (true) {
-    const headers = await getAuthHeaders();
+    const headers = getAuthHeaders();
 
     try {
       const response = await axios.request<T>({
@@ -66,12 +64,6 @@ async function requestWithRetry<T>(context: string, config: AxiosRequestConfig):
 
       const status = error.response?.status;
 
-      if (status === 401 && !unauthorizedRetried) {
-        unauthorizedRetried = true;
-        await clearAccessToken();
-        continue;
-      }
-
       if (status && status >= 500 && status < 600 && serverRetries < 3) {
         const delayMs = Math.pow(2, serverRetries) * 100;
         serverRetries += 1;
@@ -80,6 +72,11 @@ async function requestWithRetry<T>(context: string, config: AxiosRequestConfig):
       }
 
       if (status && status >= 400 && status < 500 && status !== 401) {
+        logFlutterwaveApiError(context, error);
+        throw error;
+      }
+
+      if (status === 401) {
         logFlutterwaveApiError(context, error);
         throw error;
       }

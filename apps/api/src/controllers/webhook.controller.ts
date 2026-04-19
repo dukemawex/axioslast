@@ -1,5 +1,4 @@
 import { Request, Response, NextFunction } from 'express';
-import crypto from 'crypto';
 import { verifyWebhookSignature } from '../services/interswitch.service';
 import { completeDeposit } from '../services/wallet.service';
 import { prisma } from '../config/prisma';
@@ -259,34 +258,17 @@ async function processFlutterwaveWebhookAsync(event: FlutterwaveWebhookPayload):
 }
 
 export async function flutterwaveWebhook(req: Request, res: Response): Promise<void> {
-  const signatureHeader = req.headers['flutterwave-signature'];
-  const signature = Array.isArray(signatureHeader) ? signatureHeader[0] : signatureHeader;
-  const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from(JSON.stringify(req.body || {}));
-
-  if (!signature) {
-    res.status(401).send('Unauthorized');
-    return;
-  }
-
-  const expectedSignature = crypto
-    .createHmac('sha256', env.FLUTTERWAVE_WEBHOOK_SECRET)
-    .update(rawBody)
-    .digest('hex');
-
-  const signatureBuffer = Buffer.from(String(signature).trim().toLowerCase(), 'utf8');
-  const expectedBuffer = Buffer.from(expectedSignature.toLowerCase(), 'utf8');
-
-  if (
-    signatureBuffer.length !== expectedBuffer.length ||
-    !crypto.timingSafeEqual(signatureBuffer, expectedBuffer)
-  ) {
+  const hash = req.headers['verif-hash'];
+  if (!hash || hash !== process.env.FLUTTERWAVE_WEBHOOK_SECRET) {
     res.status(401).send('Unauthorized');
     return;
   }
 
   let payload: FlutterwaveWebhookPayload;
   try {
-    payload = JSON.parse(rawBody.toString('utf8')) as FlutterwaveWebhookPayload;
+    payload = Buffer.isBuffer(req.body)
+      ? (JSON.parse(req.body.toString('utf8')) as FlutterwaveWebhookPayload)
+      : (req.body as FlutterwaveWebhookPayload);
   } catch {
     res.status(400).send('Invalid payload');
     return;
