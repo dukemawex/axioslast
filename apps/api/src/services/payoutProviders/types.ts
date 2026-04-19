@@ -1,5 +1,5 @@
-export const SUPPORTED_PAYOUT_CURRENCIES = ['NGN', 'UGX', 'KES', 'GHS'] as const;
-export const SUPPORTED_PAYOUT_COUNTRIES = ['NG', 'UG', 'KE', 'GH'] as const;
+export const SUPPORTED_PAYOUT_CURRENCIES = ['NGN', 'UGX', 'KES', 'GHS', 'ZAR'] as const;
+export const SUPPORTED_PAYOUT_COUNTRIES = ['NG', 'UG', 'KE', 'GH', 'SA'] as const;
 
 export type PayoutCurrency = (typeof SUPPORTED_PAYOUT_CURRENCIES)[number];
 export type PayoutCountryCode = (typeof SUPPORTED_PAYOUT_COUNTRIES)[number];
@@ -21,6 +21,7 @@ export interface BankAccountVerificationResult {
   accountNumber: string;
   bankCode: string;
   bankName?: string;
+  canCredit: boolean;
   currency: PayoutCurrency;
   countryCode: PayoutCountryCode;
 }

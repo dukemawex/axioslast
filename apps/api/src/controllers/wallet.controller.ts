@@ -35,21 +35,41 @@ const paymentLinkSchema = z.object({
 });
 
 const resolveAccountSchema = z.object({
-  bankCode: z.string().min(1),
+  institutionCode: z.string().min(1).optional(),
+  bankCode: z.string().min(1).optional(),
   accountNumber: z.string().regex(/^\d{6,18}$/),
   countryCode: z.string().trim().regex(/^[a-zA-Z]{2}$/).transform((value) => value.toUpperCase()).optional(),
   currency: z.enum(['NGN', 'UGX', 'KES', 'GHS', 'ZAR']).optional(),
+}).superRefine((data, ctx) => {
+  if (!data.bankCode && !data.institutionCode) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'bankCode or institutionCode is required',
+      path: ['bankCode'],
+    });
+  }
 });
 
 const sendMoneySchema = z.object({
-  bankCode: z.string().min(1),
+  sourceWalletId: z.string().min(1).optional(),
+  institutionCode: z.string().min(1).optional(),
+  bankCode: z.string().min(1).optional(),
   accountNumber: z.string().regex(/^\d{6,18}$/),
-  accountName: z.string().min(1),
+  accountName: z.string().min(1).optional(),
+  verifiedAccountName: z.string().min(1).optional(),
   amount: z.number().positive().min(1000),
   narration: z.string().max(200).optional(),
   senderCurrency: z.enum(['NGN', 'UGX', 'KES', 'GHS', 'ZAR']).optional(),
   countryCode: z.string().trim().regex(/^[a-zA-Z]{2}$/).transform((value) => value.toUpperCase()).optional(),
   currency: z.enum(['NGN', 'UGX', 'KES', 'GHS', 'ZAR']).optional(),
+}).superRefine((data, ctx) => {
+  if (!data.bankCode && !data.institutionCode) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'bankCode or institutionCode is required',
+      path: ['bankCode'],
+    });
+  }
 });
 
 const sendMoneyViaCardSchema = z.object({
@@ -300,7 +320,8 @@ export async function listBanks(req: AuthRequest, res: Response, next: NextFunct
   try {
     const countryCode = typeof req.query.countryCode === 'string' ? req.query.countryCode : undefined;
     const currency = typeof req.query.currency === 'string' ? req.query.currency : undefined;
-    const result = await walletService.listBanksCached({ countryCode, currency });
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const result = await walletService.listBanksCached({ countryCode, currency, search });
     res.json(result);
   } catch (err) {
     next(err);
@@ -310,7 +331,12 @@ export async function listBanks(req: AuthRequest, res: Response, next: NextFunct
 export async function resolveBankAccount(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const data = resolveAccountSchema.parse(req.body);
-    const result = await walletService.resolveBankAccount(data.bankCode, data.accountNumber, {
+    const bankCode = data.bankCode?.trim() || data.institutionCode?.trim();
+    if (!bankCode) {
+      throw new Error('INVALID_PARAMETERS');
+    }
+    const result = await walletService.resolveBankAccount(bankCode, data.accountNumber, {
+      institutionCode: data.institutionCode,
       countryCode: data.countryCode,
       currency: data.currency,
     });
@@ -327,8 +353,13 @@ export async function resolveBankAccount(req: AuthRequest, res: Response, next: 
 export async function verifyBankAccount(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const data = resolveAccountSchema.parse(req.body);
+    const bankCode = data.bankCode?.trim() || data.institutionCode?.trim();
+    if (!bankCode) {
+      throw new Error('INVALID_PARAMETERS');
+    }
     const result = await walletService.verifyBankAccount({
-      bankCode: data.bankCode,
+      bankCode,
+      institutionCode: data.institutionCode,
       accountNumber: data.accountNumber,
       countryCode: data.countryCode,
       currency: data.currency,
@@ -337,8 +368,11 @@ export async function verifyBankAccount(req: AuthRequest, res: Response, next: N
       success: true,
       accountName: result.accountName,
       accountNumber: result.accountNumber,
+      institutionCode: result.bankCode,
+      institutionName: result.bankName,
       bankCode: result.bankCode,
       bankName: result.bankName,
+      canCredit: result.canCredit,
       currency: result.currency,
       countryCode: result.countryCode,
     });
@@ -354,10 +388,16 @@ export async function verifyBankAccount(req: AuthRequest, res: Response, next: N
 export async function sendTransfer(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const data = sendMoneySchema.parse(req.body);
+    const bankCode = data.bankCode?.trim() || data.institutionCode?.trim();
+    if (!bankCode) {
+      throw new Error('INVALID_PARAMETERS');
+    }
     const result = await walletService.withdrawToBank(req.userId!, {
-      bankCode: data.bankCode,
+      bankCode,
+      sourceWalletId: data.sourceWalletId,
+      institutionCode: data.institutionCode,
       accountNumber: data.accountNumber,
-      accountName: data.accountName,
+      accountName: data.accountName || data.verifiedAccountName,
       amount: data.amount,
       narration: data.narration,
       pinToken: req.header('X-Pin-Token') || undefined,
@@ -366,7 +406,23 @@ export async function sendTransfer(req: AuthRequest, res: Response, next: NextFu
       currency: data.currency,
       idempotencyKey: req.header('X-Idempotency-Key') || undefined,
     });
-    res.json(result);
+    res.json({
+      success: result.status === 'SUCCESS' || result.status === 'PROCESSING',
+      status:
+        result.status === 'SUCCESS'
+          ? 'success'
+          : result.status === 'PROCESSING'
+            ? 'pending'
+            : 'failed',
+      reference: result.reference,
+      provider: result.provider || 'interswitch',
+      message:
+        result.status === 'SUCCESS'
+          ? 'Payout completed successfully'
+          : result.status === 'PROCESSING'
+            ? 'Payout is being processed'
+            : 'Payout failed',
+    });
   } catch (err) {
     if (err instanceof z.ZodError) {
       res.status(400).json({ error: 'VALIDATION_ERROR', details: err.errors });

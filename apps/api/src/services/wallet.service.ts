@@ -740,7 +740,7 @@ export async function deactivatePaymentLink(userId: string, id: string) {
   });
 }
 
-export async function listBanksCached(params?: { countryCode?: string; currency?: string }): Promise<BanksListResponse> {
+export async function listBanksCached(params?: { countryCode?: string; currency?: string; search?: string }): Promise<BanksListResponse> {
   const resolved = resolveCountryAndCurrency({
     countryCode: params?.countryCode,
     currency: params?.currency,
@@ -762,6 +762,11 @@ export async function listBanksCached(params?: { countryCode?: string; currency?
     }
     throw error;
   }
+  console.info('[Payout] banks endpoint request', {
+    currency: resolved.currency,
+    countryCode: resolved.countryCode,
+    search: params?.search?.trim() || null,
+  });
   console.info('[Payout] Bank list provider selection', {
     currency: resolved.currency,
     countryCode: resolved.countryCode,
@@ -785,6 +790,11 @@ export async function listBanksCached(params?: { countryCode?: string; currency?
   }
 
   const cacheKey = `payout:banks:v2:${providerResolution.provider.name}:${resolved.countryCode}:${resolved.currency}`;
+  const normalizedSearch = params?.search?.trim().toLowerCase() || '';
+  const applySearch = (bank: PayoutBank): boolean =>
+    !normalizedSearch ||
+    bank.name.toLowerCase().includes(normalizedSearch) ||
+    bank.code.toLowerCase().includes(normalizedSearch);
   try {
     const cached = await redis.get(cacheKey);
     if (cached) {
@@ -795,7 +805,7 @@ export async function listBanksCached(params?: { countryCode?: string; currency?
           provider: providerResolution.provider.name,
           currency: providerResolution.corridor.currency,
           countryCode: providerResolution.corridor.countryCode,
-          banks: parsed,
+          banks: parsed.filter(applySearch),
         };
       }
     }
@@ -803,7 +813,34 @@ export async function listBanksCached(params?: { countryCode?: string; currency?
     // ignore cache read issues
   }
 
-  const banks = await providerResolution.provider.listBanks(providerResolution.corridor);
+  let banks: PayoutBank[];
+  try {
+    banks = await providerResolution.provider.listBanks(providerResolution.corridor);
+  } catch (error) {
+    const isProvider404 =
+      (error instanceof Error && error.message === 'INSTITUTION_LIST_UNAVAILABLE') ||
+      (typeof error === 'object' &&
+        error !== null &&
+        'response' in error &&
+        typeof (error as { response?: { status?: number } }).response?.status === 'number' &&
+        (error as { response?: { status?: number } }).response?.status === 404);
+    if (isProvider404) {
+      console.warn('[Payout] Institutions unavailable for corridor', {
+        currency: providerResolution.corridor.currency,
+        countryCode: providerResolution.corridor.countryCode,
+        provider: providerResolution.provider.name,
+      });
+      return {
+        success: false,
+        status: 'unsupported_corridor',
+        message: 'Bank payouts are not configured for this wallet yet',
+        currency: providerResolution.corridor.currency,
+        countryCode: providerResolution.corridor.countryCode,
+        banks: [],
+      };
+    }
+    throw error;
+  }
   try {
     await redis.set(cacheKey, JSON.stringify(banks), 'EX', 24 * 60 * 60);
   } catch {
@@ -815,17 +852,18 @@ export async function listBanksCached(params?: { countryCode?: string; currency?
     provider: providerResolution.provider.name,
     currency: providerResolution.corridor.currency,
     countryCode: providerResolution.corridor.countryCode,
-    banks,
+    banks: banks.filter(applySearch),
   };
 }
 
 export async function resolveBankAccount(
   bankCode: string,
   accountNumber: string,
-  params?: { countryCode?: string; currency?: string }
+  params?: { institutionCode?: string; countryCode?: string; currency?: string }
 ) {
   const verification = await verifyBankAccount({
-    bankCode,
+    bankCode: params?.institutionCode || bankCode,
+    institutionCode: params?.institutionCode,
     accountNumber,
     countryCode: params?.countryCode,
     currency: params?.currency,
@@ -835,6 +873,7 @@ export async function resolveBankAccount(
 
 export async function verifyBankAccount(params: {
   bankCode: string;
+  institutionCode?: string;
   accountNumber: string;
   countryCode?: string;
   currency?: string;
@@ -862,12 +901,22 @@ export async function verifyBankAccount(params: {
   }
 
   const normalizedAccountNumber = normalizeAccountNumber(params.accountNumber, resolved.countryCode);
-  const verificationCacheKey = `payout:verify:v1:${providerResolution.provider.name}:${providerResolution.corridor.currency}:${providerResolution.corridor.countryCode}:${params.bankCode}:${normalizedAccountNumber}`;
+  const resolvedBankCode = params.institutionCode?.trim() || params.bankCode.trim();
+  const verificationCacheKey = `payout:verify:v1:${providerResolution.provider.name}:${providerResolution.corridor.currency}:${providerResolution.corridor.countryCode}:${resolvedBankCode}:${normalizedAccountNumber}`;
   try {
     const cached = await redis.get(verificationCacheKey);
     if (cached) {
       const parsed = JSON.parse(cached) as BankAccountVerificationResult;
-      if (parsed?.accountName) return parsed;
+      if (parsed?.accountName) {
+        const cachedVerification = {
+          ...parsed,
+          canCredit: parsed.canCredit ?? true,
+        };
+        if (!cachedVerification.canCredit) {
+          throw new Error('ACCOUNT_NOT_CREDITABLE');
+        }
+        return cachedVerification;
+      }
     }
   } catch {
     // ignore cache read issues
@@ -876,15 +925,18 @@ export async function verifyBankAccount(params: {
   console.info('[Payout] verify-bank-account request', {
     currency: providerResolution.corridor.currency,
     countryCode: providerResolution.corridor.countryCode,
-    bankCode: params.bankCode,
+    bankCode: resolvedBankCode,
     accountNumberSuffix: normalizedAccountNumber.slice(-4),
     provider: providerResolution.provider.name,
   });
 
   const verification = await providerResolution.provider.verifyBankAccount(providerResolution.corridor, {
-    bankCode: params.bankCode,
+    bankCode: resolvedBankCode,
     accountNumber: normalizedAccountNumber,
   });
+  if (!verification.canCredit) {
+    throw new Error('ACCOUNT_NOT_CREDITABLE');
+  }
 
   try {
     await redis.set(verificationCacheKey, JSON.stringify(verification), 'EX', 5 * 60);
@@ -898,9 +950,11 @@ export async function verifyBankAccount(params: {
 export async function withdrawToBank(
   userId: string,
   params: {
+    sourceWalletId?: string;
+    institutionCode?: string;
     bankCode: string;
     accountNumber: string;
-    accountName: string;
+    accountName?: string;
     amount: number;
     narration?: string;
     pinToken?: string;
@@ -924,6 +978,7 @@ export async function withdrawToBank(
   const sourceCurrency = params.senderCurrency
     ? normalizeTransferCurrency(params.senderCurrency)
     : resolved.currency;
+  const resolvedBankCode = params.institutionCode?.trim() || params.bankCode.trim();
   const normalizedAccountNumber = normalizeAccountNumber(params.accountNumber, resolved.countryCode);
   let providerResolution: PayoutProviderResolution;
   try {
@@ -944,7 +999,7 @@ export async function withdrawToBank(
   }
 
   const verification = await verifyBankAccount({
-    bankCode: params.bankCode,
+    bankCode: resolvedBankCode,
     accountNumber: normalizedAccountNumber,
     countryCode: resolved.countryCode,
     currency: resolved.currency,
@@ -957,7 +1012,14 @@ export async function withdrawToBank(
     throw new Error('ACCOUNT_NAME_MISMATCH');
   }
 
-  const wallet = await getWalletByCurrency(userId, sourceCurrency);
+  const wallet = params.sourceWalletId
+    ? await prisma.wallet.findFirst({
+        where: { id: params.sourceWalletId, userId },
+      })
+    : await getWalletByCurrency(userId, sourceCurrency);
+  if (params.sourceWalletId && wallet?.currency !== sourceCurrency) {
+    throw new Error('COUNTRY_CURRENCY_MISMATCH');
+  }
   if (!wallet || new Decimal(wallet.balance.toString()).lt(amount)) {
     throw new Error('INSUFFICIENT_BALANCE');
   }
@@ -1000,7 +1062,8 @@ export async function withdrawToBank(
     currency: resolved.currency,
     countryCode: resolved.countryCode,
     provider: providerResolution.provider.name,
-    bankCode: params.bankCode,
+    bankCode: resolvedBankCode,
+    sourceWalletId: params.sourceWalletId || null,
     amount: payoutAmount.toString(),
   });
 
@@ -1025,7 +1088,8 @@ export async function withdrawToBank(
       metadata: {
         provider: providerResolution.provider.name,
         countryCode: resolved.countryCode,
-        bankCode: params.bankCode,
+        bankCode: resolvedBankCode,
+        institutionCode: resolvedBankCode,
         accountNumber: normalizedAccountNumber,
         accountName: verification.accountName,
         providerReference: null,
@@ -1036,7 +1100,7 @@ export async function withdrawToBank(
 
   try {
     const transfer = await providerResolution.provider.transferToBank({
-      bankCode: params.bankCode,
+      bankCode: resolvedBankCode,
       accountNumber: normalizedAccountNumber,
       accountName: verification.accountName,
       amount: payoutAmount.toNumber(),
@@ -1056,6 +1120,7 @@ export async function withdrawToBank(
             ? (transaction.metadata as Record<string, unknown>)
             : {}),
           provider: providerResolution.provider.name,
+          institutionCode: resolvedBankCode,
           providerReference: transfer.providerReference || null,
           providerResponse: transfer.raw || null,
         },
@@ -1345,6 +1410,12 @@ export async function transferToAxiosUser(
         },
       },
     });
+  });
+  console.info('[Transfer] Username transfer success', {
+    userId,
+    reference,
+    senderCurrency: currency,
+    recipientCurrency,
   });
 
   return {

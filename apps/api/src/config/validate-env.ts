@@ -12,6 +12,22 @@ const REQUIRED_ENV_VARS = [
 ] as const;
 
 const PLACEHOLDER_PREFIXES = ['placeholder-', 'example.invalid'] as const;
+const PAYOUT_PROVIDER_ENV_KEYS = [
+  'PAYOUT_PROVIDER_NGN',
+  'PAYOUT_PROVIDER_UGX',
+  'PAYOUT_PROVIDER_KES',
+  'PAYOUT_PROVIDER_GHS',
+  'PAYOUT_PROVIDER_ZAR',
+] as const;
+const REQUIRED_INTERSWITCH_TRANSFER_ENV = [
+  'INTERSWITCH_TRANSFER_BASE_URL',
+  'INTERSWITCH_TRANSFER_INSTITUTIONS_PATH',
+  'INTERSWITCH_TRANSFER_NAME_ENQUIRY_PATH',
+  'INTERSWITCH_TRANSFER_SINGLE_TRANSFER_PATH',
+  'INTERSWITCH_TERMINAL_ID',
+  'INTERSWITCH_ENTITY_ID',
+  'INTERSWITCH_TRANSFER_SECRET_KEY',
+] as const;
 
 function isPlaceholder(value: string): boolean {
   const normalized = value.trim().toLowerCase();
@@ -40,6 +56,30 @@ export function validateEnv(): void {
 
     console.error(`[FATAL] Invalid environment configuration (${details})`);
     process.exit(1);
+  }
+
+  const usesInterswitchPayouts = PAYOUT_PROVIDER_ENV_KEYS.some(
+    (key) => (process.env[key] || '').trim().toLowerCase() === 'interswitch'
+  );
+  if (usesInterswitchPayouts) {
+    const missingTransferConfig = REQUIRED_INTERSWITCH_TRANSFER_ENV.filter((key) => !process.env[key]);
+    const placeholderTransferConfig = REQUIRED_INTERSWITCH_TRANSFER_ENV.filter((key) => {
+      const value = process.env[key];
+      return value ? isPlaceholder(value) : false;
+    });
+
+    if (missingTransferConfig.length > 0 || placeholderTransferConfig.length > 0) {
+      const details = [
+        missingTransferConfig.length > 0 ? `missing transfer config: ${missingTransferConfig.join(', ')}` : '',
+        placeholderTransferConfig.length > 0
+          ? `placeholder transfer config: ${placeholderTransferConfig.join(', ')}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' | ');
+      console.error(`[FATAL] Invalid Interswitch payout configuration (${details})`);
+      process.exit(1);
+    }
   }
 
   console.log('[ENV] Required environment variables are present');

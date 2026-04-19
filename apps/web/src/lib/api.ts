@@ -207,7 +207,7 @@ export const api = {
     createPaymentLink: (data: unknown) => apiClient.post('/wallets/payment-links', data),
     listPaymentLinks: () => apiClient.get('/wallets/payment-links'),
     deactivatePaymentLink: (id: string) => apiClient.delete(`/wallets/payment-links/${id}`),
-    getBanks: (params?: { countryCode?: string; currency?: string }) =>
+    getBanks: (params?: { countryCode?: string; currency?: string; search?: string }) =>
       apiClient.get('/wallets/transfers/banks', { params }),
     resolveBankAccount: (data: unknown) => apiClient.post('/wallets/transfers/resolve', data),
     verifyBankAccount: (data: unknown) => apiClient.post('/wallets/transfers/verify-bank-account', data),
@@ -304,6 +304,9 @@ export const api = {
 };
 
 interface TransferRequest {
+  sourceWalletId?: string;
+  institutionCode?: string;
+  verifiedAccountName?: string;
   senderCurrency?: string;
   bankCode: string;
   accountNumber: string;
