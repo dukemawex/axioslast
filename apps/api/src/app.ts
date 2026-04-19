@@ -150,6 +150,17 @@ app.get('/', (_req: Request, res: Response) => {
   res.json({ service: 'Axios Pay API', status: 'running', endpoints: ['/health', '/api/v1/*'] });
 });
 
+app.get('/debug/outbound-ip', async (_req: Request, res: Response) => {
+  try {
+    const axios = require('axios');
+    const { data } = await axios.get('https://api.ipify.org?format=json');
+    res.json({ outbound_ip: data.ip, timestamp: new Date().toISOString() });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Unknown error';
+    res.status(500).json({ error: message });
+  }
+});
+
 app.use('/api/v1', apiRoutes);
 app.use('/api/funding', fundingRoutes);
 app.use('/api/transfers', transfersRoutes);
